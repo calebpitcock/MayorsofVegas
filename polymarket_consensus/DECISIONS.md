@@ -92,3 +92,23 @@ Newest last. Each entry: date — decision — reason.
 - **Rule unchanged: a pick locks in when it fires**, same as the backtest (you'd already hold the bet).
 - Backtest check of the 175 picks, counts re-measured at game start: 27 (15%) no longer qualified by then, almost all because ≥2 top bettors had moved to the other side. Only 3 ended with MORE on the other side (all 3 won). Train+validation: those 21 picks did *better* (ROI +52.5% vs +18.3%). Holdout: 6 picks, 1 won (−64.7%). Small and contradictory → no evidence for a cancel/exit rule; using the holdout to add one would be tuning on it.
 - **Now tracked live** (`agree_now`, `oppose_now` in `paper_picks`, refreshed every run until the game starts) and shown as a ⚠ note on the pick card. Pre-registered check: after 50 settled paper picks, compare picks where opposition grew past 1 vs. the rest; consider an exit rule only if a fresh, separate test supports it.
+
+## 2026-12-14 — Eastern time, phone page, hourly cloud run, spreads & over/unders (user request)
+
+- **All times Eastern** (`TRACK_TZ = America/New_York`): "today" = games starting before midnight ET.
+- **Phone page = private claude.ai artifact**, republished by an hourly scheduled task (10:07 AM–11:07 PM ET).
+  User accepted hourly for now. Note: the backtest entered 1–60 min after a signal, so hourly checks can get
+  different prices or miss games that start before the next check. Live results measure "hourly checks".
+- **The tracker no longer needs the 21 GB database to run.** Everything it needs is in `tracker_state/`
+  (committed): approved rules, the month's expert lists (`experts.json`, ~45 KB) and every paper pick
+  (`paper_picks.csv`, the source of truth). Each hourly run starts from an empty database and pulls only today's
+  games. Reason: cloud sessions are temporary.
+- **Monthly expert refresh still needs the full database** (`tracker snapshot`). Until it is re-run in a new
+  month, the page shows a warning and picks are tagged with the month of the expert list they used.
+- **Spreads & over/unders added** to the pipeline: download lines with ≥ $2,000 traded (99% of the money),
+  experts ranked separately per bet type (plus a test of rankings on all bet types combined), one pick per game
+  per bet type (first line to qualify), its own 60/20/20 split and one-time holdout per bet type. The same
+  minimum is applied in the ranking table and the backtest, so lines the tracker pulls live but that end up
+  tiny can't leak into rankings.
+- **Download rate raised to 20 requests/s** (docs: /v2/trades allows 300 per 10 s). Reason: the 96k-feed pull
+  would otherwise take ~3.5 h.

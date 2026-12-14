@@ -1,6 +1,7 @@
 """Build the HTML report from the grid, the selection and the (single) holdout run.
 
-  python -m pmc.report            -> reports/report.html
+  python -m pmc.report                    -> reports/report.html            (game winner)
+  python -m pmc.report --type spreads     -> reports/report_spreads.html    (also: totals)
 """
 import html
 import json
@@ -8,7 +9,7 @@ import pickle
 from datetime import datetime, timezone
 
 from . import config as C
-from .backtest import CHOICE_FILE, GRID_FILE, HOLDOUT_FILE
+from .backtest import paths, rank_source
 from .db import connect
 
 COLORS = {"final": "var(--s1)", "favourite": "var(--s2)", "random_side": "var(--s3)", "top1_expert": "var(--s4)"}
@@ -167,17 +168,20 @@ def verdict(h, base):
             f"this way doesn't beat the market.")
 
 
-def top_bettors_html(con, X, score, n=25):
+def top_bettors_html(con, X, score, n=25, mtype="moneyline"):
     """Current month's expert list (same rolling rule as the backtest) with plain stats."""
     from .experts import load_wm, wallet_stats
-    from .timeutil import add_months as am, month_start as ms_
-    row = con.execute("SELECT MAX(month) FROM pools WHERE lookback=?", (X,)).fetchone()
+    from .timeutil import add_months as am
+    src, score = rank_source(score, mtype)
+    row = con.execute("SELECT MAX(month) FROM pools WHERE lookback=? AND mtype=?", (X, src)).fetchone()
     if not row or row[0] is None:
         return ""
     m = row[0]
     wal = [w for (w,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=? AND score=?
-            AND scope='all' ORDER BY rank LIMIT ?""", (m, X, score, n))]
+            AND scope='all' AND mtype=? ORDER BY rank LIMIT ?""", (m, X, score, src, n))]
     wm = load_wm(con)
+    if src != "any":
+        wm = wm[wm.market_type == src]
     lo = am(m, -X)
     w = wm[(wm.closed_time >= lo) & (wm.closed_time < m) & (wm.game_start < m) & wm.wallet.isin(wal)]
     st = wallet_stats(w)
@@ -201,20 +205,27 @@ def top_bettors_html(con, X, score, n=25):
             f"<th>ROI</th><th>Win rate</th><th>Typical bet</th></tr>{''.join(rows)}</table></section>")
 
 
-def build():
+TYPE_TXT = {"moneyline": "game-winner", "spreads": "point-spread", "totals": "over/under"}
+
+
+def build(mtype="moneyline"):
     C.REPORT_DIR.mkdir(exist_ok=True)
     con = connect()
-    grid = pickle.load(open(GRID_FILE, "rb"))
+    P = paths(mtype)
+    grid = pickle.load(open(P["grid"], "rb"))
     meta = grid["meta"]
-    choice = json.load(open(CHOICE_FILE)) if CHOICE_FILE.exists() else None
-    hold = json.load(open(HOLDOUT_FILE)) if HOLDOUT_FILE.exists() else None
+    choice = json.load(open(P["choice"])) if P["choice"].exists() else None
+    hold = json.load(open(P["holdout"])) if P["holdout"].exists() else None
+    tt = TYPE_TXT[mtype]
     audit = (C.ROOT / "AUDIT.md").read_text() if (C.ROOT / "AUDIT.md").exists() else None
 
-    n_trades = con.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
-    by_lg = con.execute("""SELECT league, COUNT(*), MIN(game_start), MAX(game_start) FROM markets
-                           WHERE payout0 IS NOT NULL GROUP BY league ORDER BY league""").fetchall()
-    bots = con.execute("""SELECT lookback, reason, AVG(n) FROM bot_log GROUP BY lookback, reason
-                          ORDER BY lookback, reason""").fetchall()
+    n_trades = con.execute(f"""SELECT SUM(p.rows) FROM pull_state p JOIN markets m ON m.condition_id=p.condition_id
+        WHERE p.kind='all' AND m.market_type=? AND {C.MIN_VOLUME_SQL}""", (mtype,)).fetchone()[0] or 0
+    by_lg = con.execute(f"""SELECT league, COUNT(*), MIN(game_start), MAX(game_start) FROM markets m
+        WHERE payout0 IS NOT NULL AND market_type=? AND {C.MIN_VOLUME_SQL} GROUP BY league ORDER BY league""",
+                        (mtype,)).fetchall()
+    bots = con.execute("""SELECT lookback, reason, AVG(n) FROM bot_log WHERE mtype=? GROUP BY lookback, reason
+                          ORDER BY lookback, reason""", (mtype,)).fetchall()
 
     parts = []
     A = parts.append
@@ -239,7 +250,7 @@ was compared on validation, and the single final choice was run <b>once</b> on h
 
     # ---- data
     rows = "".join(f"<tr><td>{esc(lg.upper())}</td><td>{n:,}</td><td>{d(a)} → {d(b)}</td></tr>" for lg, n, a, b in by_lg)
-    A(f"""<section><h2>Data</h2><p>{sum(r[1] for r in by_lg):,} resolved game-winner markets and {n_trades:,}
+    A(f"""<section><h2>Data</h2><p>{sum(r[1] for r in by_lg):,} resolved {tt} markets and {n_trades:,}
 trade rows from Polymarket's public APIs. Backtest period (after the {max(meta['lookbacks'])}-month warm-up used
 to rank experts): {meta['n_markets']:,} markets from {d(meta['bt_start'])}. Train &lt; {d(meta['t1'])} ≤ validation
 &lt; {d(meta['t2'])} ≤ holdout.</p><table><tr><th>League</th><th>Markets</th><th>Games</th></tr>{rows}</table>""")
@@ -355,7 +366,7 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
         A("</table></section>")
 
     if hold:
-        A(top_bettors_html(con, int(hold["params"]["X"]), hold["params"]["score"]))
+        A(top_bettors_html(con, int(hold["params"]["X"]), hold["params"]["score"], mtype=mtype))
     # ---- assumptions & audit
     A(f"""<section><h2>Key assumptions</h2><ul>
 <li>Experts are re-picked every month using only games that had already finished. No hindsight.</li>
@@ -366,12 +377,12 @@ Fills by any candidate expert are removed before setting our price ({hold.get('n
 <li><b>Caveat:</b> before the real run, a pipeline smoke test (different settings) was run on data that overlaps
 the holdout weeks, so the holdout isn't perfectly untouched. No rule was changed because of those numbers (see AUDIT.md).
 The cleanest test is paper tracking from Dec 15, 2026.</li>
-<li>Only game-winner markets in NBA, college basketball, NFL and college football. Full details in DECISIONS.md.</li></ul></section>""")
+<li>Only {tt} markets in NBA, college basketball, NFL and college football{'' if mtype == 'moneyline' else (': only lines with at least $' + format(C.MIN_LINE_VOLUME[mtype], ',') + ' traded (chosen by final volume, which only decides what was downloaded), and at most one pick per game (the first line to qualify)')}. Full details in DECISIONS.md.</li></ul></section>""")
     A("<section><h2>Independent audit</h2>" + (f"<pre class='audit'>{esc(audit)}</pre>" if audit else
       "<p class='muted'>Audit not yet included.</p>") + "</section>")
 
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Polymarket consensus backtest</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Polymarket consensus backtest ({tt})</title>
 <style>
 .viz-root {{ color-scheme: light; --surface-1:#ffffff; --surface-2:#f6f6f6; --text-primary:#191919;
   --text-secondary:#666666; --grid:#e6e6e6; --border:#dddddd;
@@ -397,14 +408,17 @@ svg .tick,svg .axis,svg .lbl {{ fill:var(--text-secondary); font-size:12px; }} s
 svg .pt {{ stroke:var(--surface-1); stroke-width:2; }}
 pre.audit {{ white-space:pre-wrap; background:var(--surface-2); padding:12px; border-radius:6px; font-size:12.5px; }}
 </style></head><body><div class="viz-root">
-<h1>Polymarket "consensus of experts" backtest</h1>
-<p class="muted">Basketball &amp; American football game-winner markets · generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · read-only research, no orders placed</p>
+<h1>Polymarket "consensus of experts" backtest: {tt} bets</h1>
+<p class="muted">Basketball &amp; American football {tt} markets · generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · read-only research, no orders placed</p>
 {''.join(parts)}
 </div></body></html>"""
-    out = C.REPORT_DIR / "report.html"
+    out = C.REPORT_DIR / ("report.html" if mtype == "moneyline" else f"report_{mtype}.html")
     out.write_text(page)
     print(out)
 
 
 if __name__ == "__main__":
-    build()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--type", default="moneyline", choices=list(C.MARKET_TYPES))
+    build(ap.parse_args().type)
