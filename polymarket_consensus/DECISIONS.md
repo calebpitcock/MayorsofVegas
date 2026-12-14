@@ -36,3 +36,11 @@ Newest last. Each entry: date — decision — reason.
 - **Selection rule**: combos with ≥ 100 train picks; smoothed score = median train ROI of the combo and its one-step neighbours (K, M, Y, W, D, pool size) that have ≥ 30 picks; need ≥ 2 such neighbours. Shortlist top 10, choose the highest validation ROI with ≥ 30 validation picks. Holdout run once; the script refuses to re-run or re-select afterwards.
 - **Confidence intervals**: bootstrap 2,000×, resampling whole days (picks on the same day aren't independent).
 - **Baselines** on the same markets and entry times: favourite, random side (exact expectation = average of both sides), and copying the single top-ranked expert (K=1, no opposition rule, same Y/W/D/band).
+
+## 2026-12-14 — build notes
+
+- **Pilot pull done**: 4,205 markets, 7.0M fills, 2.4M taker rows, 0 failures, ~20 min with 8 workers. The pull was limited by workers rather than the rate limit, so workers went from 4 to 8, still ≤10 req/s.
+- **Full history = Jun 2025 → Dec 14 2026 (18 months)**: 13,634 resolved markets. Football 2025 seasons are in separate series (`nfl-2025`, `cfb-2025`); without them the 2025 NFL/CFB seasons were silently missing. Lesson: count markets per league per month after every scan.
+- **Backtest period** (6-month warm-up from the first full month, Jul 2025) = Jan 2026 → Dec 2026, ~9,250 markets. College basketball is ~55% of them. Off-season months (May–Aug) have few games, so the 60/20/20 split by *market count* gives roughly: train Jan → early Oct 2026, validation → late Nov, holdout = last ~3–4 weeks. The holdout is therefore one slice of one season, which limits what it can prove; per-league results are shown for that reason.
+- **Smoke test** on a pilot snapshot with a 1-month lookback (`PMC_DB`/`PMC_OUT` env vars redirect the DB and outputs, so a test can never use up the real holdout lock). Whole pipeline ran (grid 35k combos in 38s). Its numbers are meaningless and are not reported.
+- **Shortlist de-duplication**: settings that produce exactly the same train bets (e.g. a price band that never binds, M=1 vs M=2 when no one opposes) are collapsed to one, so the shortlist holds 10 *different* strategies. This changes nothing about which bets any combo makes.
