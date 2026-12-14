@@ -4,6 +4,7 @@
   python -m pmc.tracker run              # run on a schedule (every few minutes on game days)
   python -m pmc.tracker today            # today's games: how many top bettors are on each side
   python -m pmc.tracker summary          # weekly live-vs-backtest summary -> reports/paper_summary.md
+  python -m pmc.tracker dashboard        # rebuild reports/picks.html from saved data (no API calls)
 
 Only games that start TODAY (in config.TRACK_TZ) are considered.
 `run` does: refresh markets -> pull trades (new closed markets + today's games) ->
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import api
+from . import dashboard
 from . import config as C
 from .backtest import CHOICE_FILE, HOLDOUT_FILE
 from .core import bet_pnl, counts_at, first_fire, market_fee_rate, side0_delta, sweep_market
@@ -120,6 +122,29 @@ def evaluate(con, cid, key, now, months, med):
                 fire=first_fire(series, start, w_sec, k, mm) if series else None)
 
 
+def write_board(con, games, key, now, months, med):
+    """Score every game left today and save it (table `board`) for the picks page. Returns {cid: eval}."""
+    con.execute(dashboard.BOARD_SQL)
+    con.execute("DELETE FROM board")
+    evs = {}
+    for cid, _, _ in games:
+        ev = evaluate(con, cid, key, now, months, med)
+        evs[cid] = ev
+        lg, start, q, outs = ev["market"][:4]
+        names = json.loads(outs or '["side 0","side 1"]')
+        a0, a1, n0, n1 = ev["counts"]
+        f = ev["fire"]
+        con.execute("INSERT INTO board VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, lg, q, names[0], names[1], start, a0, a1, n0, n1,
+                     f[1] if f else None, f[0] if f else None, now))
+    con.commit()
+    return evs
+
+
+def expectation():
+    return json.load(open(HOLDOUT_FILE))["final"]["holdout"] if HOLDOUT_FILE.exists() else None
+
+
 def load_combo():
     if APPROVED.exists():
         return json.load(open(APPROVED)), True
@@ -147,8 +172,9 @@ def cmd_today(a):
     print(f"Today's games ({C.TRACK_TZ}); rule: >= {k} of top {N} agree, <= {mm} opposed"
           + ("" if approved else "  [rule not yet approved: showing the backtest's choice]"))
     rows = []
+    evs = write_board(con, games, combo["key"], now, months, med)
     for cid, _, _ in games:
-        ev = evaluate(con, cid, combo["key"], now, months, med)
+        ev = evs[cid]
         lg, start, q, outs = ev["market"][:4]
         names = json.loads(outs or '["side 0","side 1"]')
         a0, a1, n0, n1 = ev["counts"]
@@ -162,6 +188,7 @@ def cmd_today(a):
         wr = csv.writer(fh)
         wr.writerow(["start_local", "league", "game", "side_a", "experts_on_a", "side_b", "experts_on_b", "signal"])
         wr.writerows(rows)
+    print("picks page:", dashboard.build(con, combo, now, expectation()))
 
 
 def cmd_run(a):
@@ -178,10 +205,11 @@ def cmd_run(a):
     months = (add_months(m, -1), m)          # a market's pre-game trading can span a month boundary
     med = {mo: dict(con.execute("SELECT wallet, median_bet FROM median_bets WHERE month=? AND lookback=?", (mo, X)))
            for mo in months}
+    evs = write_board(con, upcoming, combo["key"], now, months, med)
     for cid, tok0, tok1 in upcoming:
         if con.execute("SELECT 1 FROM paper_picks WHERE condition_id=?", (cid,)).fetchone():
             continue
-        ev = evaluate(con, cid, combo["key"], now, months, med)
+        ev = evs[cid]
         lg, start, q, outs, fen, frate = ev["market"]
         f = ev["fire"]
         if not f:
@@ -210,7 +238,7 @@ def cmd_run(a):
                      t_entry, price, src, market_fee_rate(fen, frate, now, lg, C.FEE_SCHEDULE), ag, op, json.dumps(exp_ag),
                      json.dumps(exp_op), status, None, None, None))
         con.commit()
-        print(f"PICK {status}: {q} -> {outcome[side] if outcome else side} @ {price} ({ag} agree, {op} oppose)")
+        print(f"{'*** NEW PICK' if status == 'open' else 'signal'} {status}: {q} -> {outcome[side] if outcome else side} @ {price} ({ag} agree, {op} oppose)")
     # settle
     for cid, side, price, fee in con.execute("""SELECT p.condition_id, p.side, p.entry_price, p.fee_rate FROM paper_picks p
             WHERE p.status='open'""").fetchall():
@@ -225,7 +253,15 @@ def cmd_run(a):
         wr = csv.writer(fh)
         wr.writerow([c[0] for c in cur.description])
         wr.writerows(cur.fetchall())
-    print(f"run done {iso(now)}; picks logged in SQLite table paper_picks and {CSV_OUT}")
+    page = dashboard.build(con, combo, now, expectation())
+    print(f"run done {iso(now)}; picks logged in SQLite table paper_picks and {CSV_OUT}; picks page: {page}")
+
+
+def cmd_dashboard(a):
+    combo, _ = load_combo()
+    con = connect()
+    con.execute(PICKS_SQL)
+    print(dashboard.build(con, combo, int(time.time()), expectation()))
 
 
 def cmd_summary(a):
@@ -233,7 +269,7 @@ def cmd_summary(a):
     con.execute(PICKS_SQL)
     rows = con.execute("""SELECT strftime('%Y-W%W', t_entry, 'unixepoch'), COUNT(*), AVG(payout), AVG(entry_price),
         SUM(pnl) FROM paper_picks WHERE status='settled' GROUP BY 1 ORDER BY 1""").fetchall()
-    exp = json.load(open(HOLDOUT_FILE)) if HOLDOUT_FILE.exists() else None
+    exp = {"final": {"holdout": expectation()}} if HOLDOUT_FILE.exists() else None
     L = ["# Paper tracking: weekly summary", "", f"Generated {iso(int(time.time()))}", ""]
     if exp:
         h = exp["final"]["holdout"]
@@ -265,10 +301,11 @@ def cmd_summary(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["approve", "run", "today", "summary"])
+    ap.add_argument("cmd", choices=["approve", "run", "today", "summary", "dashboard"])
     ap.add_argument("--no-refresh", action="store_true", help="today: use cached data, no API calls")
     a = ap.parse_args(argv)
-    {"approve": cmd_approve, "run": cmd_run, "today": cmd_today, "summary": cmd_summary}[a.cmd](a)
+    {"approve": cmd_approve, "run": cmd_run, "today": cmd_today, "summary": cmd_summary,
+     "dashboard": cmd_dashboard}[a.cmd](a)
 
 
 if __name__ == "__main__":

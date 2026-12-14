@@ -44,12 +44,22 @@ python -m pmc.tracker approve    # freezes the selected settings into data/appro
 python -m pmc.tracker today      # today's games + how many top bettors are on each side right now
 python -m pmc.tracker run        # schedule this every few minutes on game days: logs picks
 python -m pmc.tracker summary    # weekly: reports/paper_summary.md (live results vs. backtest)
+python -m pmc.tracker dashboard  # rebuild the picks page from saved data (no API calls)
 ```
 
-Example cron entry (every 15 min, plus a Monday summary):
+**Your picks page: `reports/picks.html`.** Open it in a browser and leave it open; it reloads every 5 minutes.
+It shows today's picks as cards ("TAKE Warriors at 44¢ · $100 wins +$121"), games that are close to a pick
+("heating up"), and a scoreboard: record, paper profit, streaks, levels (Tryouts → Rookie at 10 picks →
+Starter 25 → All-Star 50 → MVP 100 → Hall of Fame 200) and badges. The "proof meter" counts toward ~200
+settled picks, roughly what it takes to tell a real edge from luck.
+
+**How often:** every 5 minutes on game days, from ~3 hours before the first game until the last one starts
+(most picks fire 1–3 hours before tip-off). This must run on a computer that stays on, with the data folder.
+
+Example cron entry (every 5 min from 9am to 11pm, plus a Monday summary):
 
 ```
-*/5 * * * * cd /path/to/polymarket_consensus && python -m pmc.tracker run >> data/tracker.log 2>&1
+*/5 9-23 * * * cd /path/to/polymarket_consensus && python -m pmc.tracker run >> data/tracker.log 2>&1
 0 9 * * 1    cd /path/to/polymarket_consensus && python -m pmc.tracker summary
 ```
 
@@ -83,7 +93,8 @@ pmc/experts.py    monthly walk-forward ranking + bot filter
 pmc/backtest.py   grid / select / holdout
 pmc/report.py     HTML report
 pmc/tracker.py    paper tracker
-tests/            leak tests
+pmc/dashboard.py  picks page (reports/picks.html): today's picks + scoreboard
+tests/            leak tests + dashboard helpers
 DECISIONS.md      dated decisions with reasons
 AUDIT.md          independent review findings
 ```

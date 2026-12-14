@@ -70,3 +70,14 @@ Newest last. Each entry: date — decision — reason.
 
 - **User clarified**: follow bettors on day-to-day *games*, not futures; only suggest bets on games happening today. — Experts were already ranked only on single-game moneyline markets (no futures/props in the data). Checked the backtest: 173 of the final rule's 175 picks were entered within 24h of the game (median 1.6h before start); the 2 earlier ones both lost. So the backtest already reflects "today's games"; it was not re-run (re-running after seeing the holdout would be tuning on it).
 - **Tracker now only considers games starting today** in `TRACK_TZ` (assumed America/Los_Angeles, editable), and has a `today` view showing how many top bettors are on each side of each game. Schedule `run` every ~5 min (rule's D = 1 min).
+
+## 2026-12-14 — rule approved for paper tracking (user: "let's try this for now")
+
+- Approved: top 200 by ROI (6-month lookback), Y=0.5, any open time, K=5, M=1, D=1 min, price 10–90¢. Frozen in `data/approved_combo.json`.
+- Check schedule: every 5 min on game days, from ~3h before the first game until the last starts. Reason: 79% of backtest picks fired within 6h of start (median 1.6h); D=1 min means a slow schedule adds delay.
+
+## 2026-12-14 — picks page with a game-style scoreboard (user request)
+
+- `reports/picks.html`, rebuilt on every `tracker run`: today's pick cards, "heating up" games (2+ of the 5 needed, clearly labelled not-picks), record/profit/streak tiles, levels by settled picks, badges, profit chart. — User asked for a simple, clear, fun view.
+- Levels and the "proof meter" are tied to settled-pick counts, not profit; the meter target is ~200 picks (at the backtest's ~+17% ROI and ~1.1 per-bet volatility, about where the edge is ~2 standard errors from zero). — Keeps the game honest: you level up by collecting evidence, not by a lucky week.
+- Skipped signals (price out of range, no seller, game started) are shown but don't count toward the record. Live outputs (`picks.html`, `today.csv`, `paper_summary.md`) are gitignored: they change every run.

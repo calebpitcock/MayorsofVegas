@@ -2,3 +2,6 @@ data/
 reports/*.tmp.html
 __pycache__/
 *.pyc
+reports/picks.html
+reports/today.csv
+reports/paper_summary.md
