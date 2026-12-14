@@ -57,3 +57,10 @@ Newest last. Each entry: date — decision — reason.
 - **Tracker re-pulls games after close** if they were pulled while live. — Audit #6.
 - **"Edge" ranking now also needs ≥ $500 bought in the lookback** (as ROI already did). — The smoke expert list showed $1–$5 bettors topping the edge ranking; ratio scores on tiny capital are noise. Based on what the list looked like, not on any performance numbers.
 - **Fetcher memory leak fixed** (the 18-month pull was OOM-killed at 14 GB after ~6,800 feeds): finished downloads were kept alive by the futures dict. No data lost; the pull resumed from the saved per-market state.
+
+## 2026-12-14 — real run (logged BEFORE the holdout was run)
+
+- Grid: 69,984 combos on train (Dec 1 2025 → Sep 12 2026) + validation (→ Nov 14 2026); holdout = Nov 14 → Dec 14 2026. 10,742 backtest markets.
+- Grid-wide: median train ROI −1.1% (40% of eligible combos positive); median validation ROI −6.5% (19% positive); train-vs-validation ROI correlation 0.08.
+- Chosen by the pre-set rule: **6-month lookback, ROI score, top 200 overall, Y=0.5, W=any, K=5, M=1, D=1 min, price band 0.10–0.90**. Train 114 picks ROI +23.3%; validation 31 picks ROI +23.4%.
+- final_choice.json sha256 prefix: d12916553f242ac6. Holdout run follows, once.
