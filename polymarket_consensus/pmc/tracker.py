@@ -1,10 +1,12 @@
 """Paper tracker (read-only; never places orders, never uses keys).
 
   python -m pmc.tracker approve          # freeze the final combo you approved -> data/approved_combo.json
-  python -m pmc.tracker run              # run on a schedule (e.g. every 15 min)
+  python -m pmc.tracker run              # run on a schedule (every few minutes on game days)
+  python -m pmc.tracker today            # today's games: how many top bettors are on each side
   python -m pmc.tracker summary          # weekly live-vs-backtest summary -> reports/paper_summary.md
 
-`run` does: refresh markets -> pull trades (new closed markets + upcoming games) ->
+Only games that start TODAY (in config.TRACK_TZ) are considered.
+`run` does: refresh markets -> pull trades (new closed markets + today's games) ->
 rebuild the expert pool with the same rolling rule if a new month started ->
 flag picks on upcoming games -> settle resolved picks -> export CSV.
 """
@@ -12,12 +14,13 @@ import argparse
 import csv
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from . import api
 from . import config as C
 from .backtest import CHOICE_FILE, HOLDOUT_FILE
-from .core import bet_pnl, first_fire, market_fee_rate, side0_delta, sweep_market
+from .core import bet_pnl, counts_at, first_fire, market_fee_rate, side0_delta, sweep_market
 from .db import connect
 from .experts import build_pools, build_wallet_market, months_between
 from .fetch import pull_markets_trades, scan_events
@@ -51,9 +54,17 @@ def cmd_approve(a):
     print("approved:", out["params"])
 
 
+def end_of_today(now):
+    """Epoch of the next local midnight in config.TRACK_TZ: 'today' ends there."""
+    tz = ZoneInfo(C.TRACK_TZ)
+    local = datetime.fromtimestamp(now, tz)
+    nxt = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(nxt.timestamp())
+
+
 def refresh(con, now):
     lo = datetime.fromtimestamp(now - 40 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    hi = datetime.fromtimestamp(now + 4 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    hi = datetime.fromtimestamp(end_of_today(now) + 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     mid = datetime.fromtimestamp(now - 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for lg in C.LEAGUES:
         scan_events(con, lg, lo, hi, closed="true")
@@ -67,8 +78,8 @@ def refresh(con, now):
         WHERE m.closed=1 AND m.payout0 IS NOT NULL AND p.pulled_at < m.closed_time""").fetchall()
     pull_markets_trades(con, stale, force=True, quiet=True)
     upcoming = con.execute("""SELECT condition_id, token0, token1 FROM markets WHERE closed=0
-        AND game_start > ? AND game_start < ?""", (now, now + 4 * 86400)).fetchall()
-    pull_markets_trades(con, upcoming, force=True, quiet=True)      # live: re-pull every run
+        AND game_start > ? AND game_start < ? ORDER BY game_start""", (now, end_of_today(now))).fetchall()
+    pull_markets_trades(con, upcoming, force=True, quiet=True)      # today's games: re-pull every run
     return upcoming
 
 
@@ -83,6 +94,74 @@ def ensure_pools(con, now, lookback):
     lo = con.execute("SELECT MIN(game_start) FROM markets WHERE payout0 IS NOT NULL").fetchone()[0]
     build_pools(con, months_between(lo, add_months(m, 1)), sorted(set(C.LOOKBACK_MONTHS) | {lookback}),
                 list(C.LEAGUES))
+
+
+def evaluate(con, cid, key, now, months, med):
+    """Apply the approved rule to one game using only trades visible at `now`."""
+    X, score, scope, N, y, w, k, mm, dmin, band = key
+    m = months[-1]
+    row = con.execute("""SELECT league, game_start, question, outcomes, fees_enabled, fee_rate FROM markets
+        WHERE condition_id=?""", (cid,)).fetchone()
+    lg, start = row[0], row[1]
+    sc = "all" if scope == "all" else lg
+    pools = {mo: {w_ for (w_,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=?
+             AND score=? AND scope=? AND rank<=?""", (mo, X, score, sc, N))} for mo in months}
+    pool = set().union(*pools.values())
+    evs = []
+    for ts, wal, oi, sd, p, sz in con.execute("""SELECT ts, wallet, outcome_index, side, price, size FROM trades
+            WHERE condition_id=? AND ts<=? ORDER BY ts""", (cid, now)):
+        if wal in pool:
+            d, p0 = side0_delta(oi, sd, p, sz)
+            evs.append((ts, wal, d, p0))
+    series = sweep_market(evs, start, pools, med, (y,), boundaries=[m])[y] if evs else []
+    quals = series[-1][1] if series else []
+    w_sec = None if w is None else w * 3600
+    return dict(market=row, quals=quals, counts=counts_at(quals, start, w_sec),
+                fire=first_fire(series, start, w_sec, k, mm) if series else None)
+
+
+def load_combo():
+    if APPROVED.exists():
+        return json.load(open(APPROVED)), True
+    if CHOICE_FILE.exists():
+        ch = json.load(open(CHOICE_FILE))
+        return dict(key=ch["chosen"]["key"], params=ch["chosen"]["params"]), False
+    raise SystemExit("No combo yet: run the backtest first.")
+
+
+def cmd_today(a):
+    """Today's games and how many top bettors are on each side right now (no picks are logged)."""
+    combo, approved = load_combo()
+    X, score, scope, N, y, w, k, mm, dmin, band = combo["key"]
+    con = connect()
+    now = int(time.time())
+    games = refresh(con, now) if not a.no_refresh else con.execute(
+        """SELECT condition_id, token0, token1 FROM markets WHERE closed=0 AND game_start > ? AND game_start < ?
+           ORDER BY game_start""", (now, end_of_today(now))).fetchall()
+    ensure_pools(con, now, X)
+    m = month_start(now)
+    months = (add_months(m, -1), m)
+    med = {mo: dict(con.execute("SELECT wallet, median_bet FROM median_bets WHERE month=? AND lookback=?", (mo, X)))
+           for mo in months}
+    tz = ZoneInfo(C.TRACK_TZ)
+    print(f"Today's games ({C.TRACK_TZ}); rule: >= {k} of top {N} agree, <= {mm} opposed"
+          + ("" if approved else "  [rule not yet approved: showing the backtest's choice]"))
+    rows = []
+    for cid, _, _ in games:
+        ev = evaluate(con, cid, combo["key"], now, months, med)
+        lg, start, q, outs = ev["market"][:4]
+        names = json.loads(outs or '["side 0","side 1"]')
+        a0, a1, n0, n1 = ev["counts"]
+        f = ev["fire"]
+        sig = f"PICK {names[f[1]]}" if f else ""
+        when = datetime.fromtimestamp(start, tz).strftime("%H:%M")
+        rows.append((when, lg.upper(), q, names[0], a0, names[1], a1, sig))
+        print(f"{when} {lg.upper():4} {q[:44]:44} | {names[0][:18]:18} {a0:>2} vs {a1:<2} {names[1][:18]:18} {sig}")
+    C.REPORT_DIR.mkdir(exist_ok=True)
+    with open(C.REPORT_DIR / "today.csv", "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["start_local", "league", "game", "side_a", "experts_on_a", "side_b", "experts_on_b", "signal"])
+        wr.writerows(rows)
 
 
 def cmd_run(a):
@@ -102,26 +181,13 @@ def cmd_run(a):
     for cid, tok0, tok1 in upcoming:
         if con.execute("SELECT 1 FROM paper_picks WHERE condition_id=?", (cid,)).fetchone():
             continue
-        lg, start, q, outs, fen, frate = con.execute("""SELECT league, game_start, question, outcomes, fees_enabled,
-            fee_rate FROM markets WHERE condition_id=?""", (cid,)).fetchone()
-        sc = "all" if scope == "all" else lg
-        pools = {mo: {w_ for (w_,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=?
-                 AND score=? AND scope=? AND rank<=?""", (mo, X, score, sc, N))} for mo in months}
-        pool = pools[months[0]] | pools[m]
-        evs = []
-        for ts, wal, oi, sd, p, sz in con.execute("""SELECT ts, wallet, outcome_index, side, price, size FROM trades
-                WHERE condition_id=? AND ts<=? ORDER BY ts""", (cid, now)):
-            if wal in pool:
-                d, p0 = side0_delta(oi, sd, p, sz)
-                evs.append((ts, wal, d, p0))
-        if not evs:
-            continue
-        series = sweep_market(evs, start, pools, med, (y,), boundaries=[m])[y]
-        f = first_fire(series, start, None if w is None else w * 3600, k, mm)
+        ev = evaluate(con, cid, combo["key"], now, months, med)
+        lg, start, q, outs, fen, frate = ev["market"]
+        f = ev["fire"]
         if not f:
             continue
         t_sig, side, ag, op = f
-        quals = series[-1][1]
+        quals = ev["quals"]
         exp_ag = [x[0] for x in quals if x[1] == side]
         exp_op = [x[0] for x in quals if x[1] != side]
         status, price, t_entry, src = "pending_delay", None, None, None
@@ -199,9 +265,10 @@ def cmd_summary(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["approve", "run", "summary"])
+    ap.add_argument("cmd", choices=["approve", "run", "today", "summary"])
+    ap.add_argument("--no-refresh", action="store_true", help="today: use cached data, no API calls")
     a = ap.parse_args(argv)
-    {"approve": cmd_approve, "run": cmd_run, "summary": cmd_summary}[a.cmd](a)
+    {"approve": cmd_approve, "run": cmd_run, "today": cmd_today, "summary": cmd_summary}[a.cmd](a)
 
 
 if __name__ == "__main__":

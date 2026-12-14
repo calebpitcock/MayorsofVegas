@@ -41,22 +41,25 @@ restrict leagues. To study another category (e.g. politics), add its Gamma serie
 
 ```bash
 python -m pmc.tracker approve    # freezes the selected settings into data/approved_combo.json
-python -m pmc.tracker run        # schedule this, e.g. every 15 minutes
+python -m pmc.tracker today      # today's games + how many top bettors are on each side right now
+python -m pmc.tracker run        # schedule this every few minutes on game days: logs picks
 python -m pmc.tracker summary    # weekly: reports/paper_summary.md (live results vs. backtest)
 ```
 
 Example cron entry (every 15 min, plus a Monday summary):
 
 ```
-*/15 * * * * cd /path/to/polymarket_consensus && python -m pmc.tracker run >> data/tracker.log 2>&1
+*/5 * * * * cd /path/to/polymarket_consensus && python -m pmc.tracker run >> data/tracker.log 2>&1
 0 9 * * 1    cd /path/to/polymarket_consensus && python -m pmc.tracker summary
 ```
 
 Each run refreshes markets, pulls new trades, rebuilds the expert pool with the same monthly rolling rule
-when a new month starts, and flags picks on games starting in the next 4 days. Picks are logged to the SQLite
+when a new month starts, and flags picks only on games that start **today** (`TRACK_TZ` in `pmc/config.py`,
+default Pacific time). Picks are logged to the SQLite
 table `paper_picks` and `data/paper_picks.csv` (time, market, side, entry price, experts agreeing/opposing),
 with results filled in when games resolve. Live entry price = the best ask in the public order book at the
-time of the run, so a 15-minute schedule adds up to 15 minutes of delay.
+time of the run, so the schedule adds up to its interval of delay (the chosen rule uses D = 1 minute,
+so run it every few minutes).
 
 ## How the backtest avoids fooling itself
 

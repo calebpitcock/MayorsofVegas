@@ -65,3 +65,8 @@ Newest last. Each entry: date — decision — reason.
 - Chosen by the pre-set rule: **6-month lookback, ROI score, top 200 overall, Y=0.5, W=any, K=5, M=1, D=1 min, price band 0.10–0.90**. Train 114 picks ROI +23.3%; validation 31 picks ROI +23.4%.
 - final_choice.json sha256 prefix: d12916553f242ac6. Holdout run follows, once.
 - **Holdout result (run once, 2026-12-14):** 30 picks, win rate 53.3% vs 43.8% implied, ROI **+17.5%**, 95% CI −29% to +62% (19 days) → *includes zero*. With +2¢ extra cost: +12.2%. Same games: favourite −17.4%, random side −1.1%. Verdict by the pre-set rule: **no proven edge**. Supporting but not conclusive: "won − implied" at K=5 was +9.0 / +10.9 / +9.6 points in train / validation / holdout, and ROI rose from K=2 (negative) to K=5–6 in all three periods. ~75% of picks are NBA. Next step: paper tracking (Dec 15 onward is truly untouched).
+
+## 2026-12-14 — "today's games only" (user request)
+
+- **User clarified**: follow bettors on day-to-day *games*, not futures; only suggest bets on games happening today. — Experts were already ranked only on single-game moneyline markets (no futures/props in the data). Checked the backtest: 173 of the final rule's 175 picks were entered within 24h of the game (median 1.6h before start); the 2 earlier ones both lost. So the backtest already reflects "today's games"; it was not re-run (re-running after seeing the holdout would be tuning on it).
+- **Tracker now only considers games starting today** in `TRACK_TZ` (assumed America/Los_Angeles, editable), and has a `today` view showing how many top bettors are on each side of each game. Schedule `run` every ~5 min (rule's D = 1 min).

@@ -58,6 +58,7 @@ PRICE_BANDS = (None, (0.10, 0.90))
 
 # ---------------- Entry / settlement ----------------
 STAKE = 100.0
+TRACK_TZ = "America/Los_Angeles"  # what "today" means for the tracker (assumed Vegas time; change if needed)
 MAX_PRICE_AGE_SEC = 6 * 3600      # skip pick if no aggressor trade on our side in last 6h
 EXTRA_SLIPPAGE = 0.0              # added on top of the observed taker price (sensitivity knob)
 
