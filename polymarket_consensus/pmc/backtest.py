@@ -279,7 +279,18 @@ def cmd_select(a):
             continue   # isolated: can't tell a stable region from a spike
         cands.append((float(np.median([s["roi"]] + nb)), k, s, len(nb), float(np.min(nb))))
     cands.sort(key=lambda x: -x[0])
-    short = cands[:C.SHORTLIST_SIZE]
+    # collapse settings that make exactly the same train bets (e.g. a price band that never binds)
+    short, seen = [], set()
+    for c in cands:
+        p = picks[c[1]]
+        p = p[test.split.values[p["mi"]] == "train"]
+        sig = hash((p["mi"].tobytes(), p["side"].tobytes(), p["tau"].tobytes()))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        short.append(c)
+        if len(short) == C.SHORTLIST_SIZE:
+            break
     rows = []
     for smooth, k, s, nnb, nbmin in short:
         v = stats(picks[k], test, "valid")

@@ -36,7 +36,26 @@ def esc(s):
 
 # ------------------------------------------------------------------ SVG charts
 
-def line_chart(series, x_label, y_label, fmt_x, fmt_y, width=760, height=320, zero_line=True):
+def nice_ticks(lo, hi, n=5):
+    import math
+    span = hi - lo
+    raw = span / max(n - 1, 1)
+    mag = 10 ** math.floor(math.log10(raw)) if raw > 0 else 1
+    step = min((m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw), default=raw)
+    t = math.floor(lo / step) * step
+    out = []
+    while t <= hi + 1e-9:
+        if t >= lo - 1e-9:
+            out.append(round(t, 10))
+        t += step
+    return out
+
+
+def money(v):
+    return f"−${-v:,.0f}" if v < 0 else f"${v:,.0f}"
+
+
+def line_chart(series, x_label, y_label, fmt_x, fmt_y, width=760, height=320, zero_line=True, int_x=False):
     """series: list of (name, color, [(x, y), ...]). Simple, thin-line SVG with point tooltips."""
     pts = [p for _, _, s in series for p in s]
     if not pts:
@@ -55,12 +74,11 @@ def line_chart(series, x_label, y_label, fmt_x, fmt_y, width=760, height=320, ze
     sx = lambda x: L + (x - x0) / (x1 - x0) * W
     sy = lambda y: T + (1 - (y - y0) / (y1 - y0)) * H
     out = [f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='{esc(y_label)} by {esc(x_label)}'>"]
-    for i in range(5):                                    # recessive grid + y ticks
-        yv = y0 + (y1 - y0) * i / 4
+    for yv in nice_ticks(y0, y1):                         # recessive grid + y ticks
         out.append(f"<line x1='{L}' x2='{L + W}' y1='{sy(yv):.1f}' y2='{sy(yv):.1f}' class='grid'/>"
                    f"<text x='{L - 8}' y='{sy(yv) + 4:.1f}' class='tick' text-anchor='end'>{esc(fmt_y(yv))}</text>")
-    for i in range(5):
-        xv = x0 + (x1 - x0) * i / 4
+    xt = sorted({x for x in xs}) if int_x else [x0 + (x1 - x0) * i / 4 for i in range(5)]
+    for xv in xt:
         out.append(f"<text x='{sx(xv):.1f}' y='{T + H + 18}' class='tick' text-anchor='middle'>{esc(fmt_x(xv))}</text>")
     if zero_line and y0 < 0 < y1:
         out.append(f"<line x1='{L}' x2='{L + W}' y1='{sy(0):.1f}' y2='{sy(0):.1f}' class='zero'/>")
@@ -101,8 +119,15 @@ def stat_cells(s, ci=None):
     ct, zero = ci_txt(ci)
     flag = " <span class='flag' title='Interval includes 0: could be luck'>⚠ includes 0</span>" if zero else ""
     return (f"<td>{s['picks']}</td><td>{pct(s['win_rate'])}</td><td>{pct(s['avg_price'])}</td>"
-            f"<td><b>{pct(s['roi'])}</b></td><td>{ct}{flag}</td><td>${s['max_dd']:,.0f}</td>"
+            f"<td><b>{pct(s['roi'])}</b></td><td>{ct}{flag}</td><td>{money(s['max_dd'])}</td>"
             f"<td>{s['picks_per_month']:.1f}</td>")
+
+
+def baseline_cells(name, s):
+    cells = stat_cells(s, s.get("ci"))
+    if name == "random_side" and s.get("picks"):   # expectation of a coin flip: win rate isn't meaningful
+        cells = cells.replace(f"<td>{pct(s['win_rate'])}</td>", "<td>(avg)</td>", 1)
+    return cells
 
 
 HEAD = ("<th>Picks</th><th>Win rate</th><th>Avg implied prob.</th><th>ROI</th><th>95% CI (ROI)</th>"
@@ -229,7 +254,7 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
             for sp in ("valid", "holdout"):
                 s = src[sp]
                 A(f"<tr><td><span class='sw' style='background:{COLORS[name]}'></span>{NAMES[name]}</td>"
-                  f"<td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
+                  f"<td>{sp}</td>{baseline_cells(name, s)}</tr>")
         A("</table></section>")
 
         # ---- equity curve
@@ -242,7 +267,7 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
             series.append((NAMES[name], COLORS[name], pts))
         A("<section><h2>Holdout equity curve</h2><p>Cumulative profit from flat $100 bets on the untouched test "
           "period, in order of bet time.</p>"
-          + line_chart(series, "Date", "Cumulative profit ($)", d, lambda v: f"${v:,.0f}") + "</section>")
+          + line_chart(series, "Date", "Cumulative profit ($)", d, money) + "</section>")
 
         # ---- ROI vs K
         series = []
@@ -252,7 +277,7 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
             series.append((sp.capitalize(), col, pts))
         A("<section><h2>ROI vs. number of agreeing experts (K)</h2><p>All other settings fixed at the final choice. "
           "Points with fewer than 10 picks are hidden. A real effect should rise (or hold) with K in every period, "
-          "not just in train.</p>" + line_chart(series, "K (experts agreeing)", "ROI", lambda v: f"{v:.0f}", pct) + "</section>")
+          "not just in train.</p>" + line_chart(series, "K (experts agreeing)", "ROI", lambda v: f"{v:.0f}", pct, int_x=True) + "</section>")
         trows = "".join(f"<tr><td>{k}</td>" + "".join(
             f"<td>{v[sp].get('picks', 0)}</td><td>{pct(v[sp].get('roi'))}</td>" for sp in ("train", "valid", "holdout"))
             + "</tr>" for k, v in sorted(hold["roi_vs_k"].items(), key=lambda kv: int(kv[0])))

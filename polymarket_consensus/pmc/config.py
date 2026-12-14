@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
-DB_PATH = DATA_DIR / "pmc.sqlite"
+DB_PATH = Path(os.environ.get("PMC_DB", DATA_DIR / "pmc.sqlite"))
 # Backtest outputs (grid, choice, holdout lock) and reports. PMC_OUT redirects them, e.g. for a
 # smoke test, so a test run can never consume the real holdout.
 OUT_DIR = Path(os.environ.get("PMC_OUT", DATA_DIR))
