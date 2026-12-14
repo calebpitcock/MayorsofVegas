@@ -136,3 +136,16 @@ Newest last. Each entry: date — decision — reason.
   question text (Gamma's `line` sign is flipped on 2,072 older lines).
 - Fees on Sep–Oct 2026 lines checked: genuine `zero_fees` markets, not missing data.
 - 10 new tests cover these (`tests/test_lines.py`).
+
+## 2026-12-14 — spreads: final choice (logged BEFORE the one-time holdout run)
+
+- 139,968 setting combinations tested on 9,964 spread lines (Dec 2025 – Dec 14 2026); 11,497 had ≥100 training picks.
+- Chosen by the pre-set rule (stable shortlist on train → best validation ROI with ≥30 picks):
+  top 25 bettors by profit on ALL bet types over the last 3 months, positions ≥ 1× their median bet opened within
+  24 h, K=2 agree, M ≤ 2 against, enter 15 min after the signal, no price band.
+  Train: 110 picks, ROI +11.8% (95% range −6% to +28%). Validation: 34 picks, ROI +5.0% (−22% to +45%).
+- Already visible: every shortlisted combo's training range includes zero, and validation is tiny. Expect "no
+  proven edge". The holdout is run once now, whatever it shows.
+- **Spreads holdout (run once, 2026-12-14): 14 picks, 7 won, ROI −4.7% (95% range −67% to +48%).** Below the
+  30-pick minimum for a holdout, so it can't confirm anything. Baselines at the same times: favourite −14.6%,
+  random side −4.1%. **Verdict: no proven edge.** Not re-tuned.
