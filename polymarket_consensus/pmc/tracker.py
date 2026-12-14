@@ -36,6 +36,17 @@ PICKS_SQL = """CREATE TABLE IF NOT EXISTS paper_picks (
     game_start INTEGER, t_signal INTEGER, t_detected INTEGER, t_entry INTEGER,
     entry_price REAL, price_source TEXT, fee_rate REAL, agree INTEGER, oppose INTEGER,
     experts_agree TEXT, experts_oppose TEXT, status TEXT, payout REAL, pnl REAL, settled_at INTEGER)"""
+# Counts on the picked side / other side as of the latest run before the game (display + later analysis only;
+# a pick, once logged, is never cancelled: that is how the backtest scored it).
+LATER_COLS = (("agree_now", "INTEGER"), ("oppose_now", "INTEGER"), ("now_at", "INTEGER"))
+
+
+def ensure_picks_table(con):
+    con.execute(PICKS_SQL)
+    have = {r[1] for r in con.execute("PRAGMA table_info(paper_picks)")}
+    for c, t in LATER_COLS:
+        if c not in have:
+            con.execute(f"ALTER TABLE paper_picks ADD COLUMN {c} {t}")
 
 
 def best_ask(token_id):
@@ -197,7 +208,7 @@ def cmd_run(a):
     combo = json.load(open(APPROVED))
     X, score, scope, N, y, w, k, mm, dmin, band = combo["key"]
     con = connect()
-    con.execute(PICKS_SQL)
+    ensure_picks_table(con)
     now = int(time.time())
     upcoming = refresh(con, now)
     ensure_pools(con, now, X)
@@ -207,7 +218,12 @@ def cmd_run(a):
            for mo in months}
     evs = write_board(con, upcoming, combo["key"], now, months, med)
     for cid, tok0, tok1 in upcoming:
-        if con.execute("SELECT 1 FROM paper_picks WHERE condition_id=?", (cid,)).fetchone():
+        logged = con.execute("SELECT side FROM paper_picks WHERE condition_id=?", (cid,)).fetchone()
+        if logged:
+            a0, a1, n0, n1 = evs[cid]["counts"]
+            s_ = logged[0]
+            con.execute("UPDATE paper_picks SET agree_now=?, oppose_now=?, now_at=? WHERE condition_id=?",
+                        (a1 if s_ else a0, n0 if s_ else n1, now, cid))
             continue
         ev = evs[cid]
         lg, start, q, outs, fen, frate = ev["market"]
@@ -233,10 +249,11 @@ def cmd_run(a):
         if status == "pending_delay":
             continue      # re-evaluated next run; first_fire is deterministic for t <= now
         outcome = json.loads(outs or "[]")
-        con.execute("INSERT INTO paper_picks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO paper_picks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, lg, q, outcome[side] if len(outcome) > side else str(side), side, start, t_sig, now,
                      t_entry, price, src, market_fee_rate(fen, frate, now, lg, C.FEE_SCHEDULE), ag, op, json.dumps(exp_ag),
-                     json.dumps(exp_op), status, None, None, None))
+                     json.dumps(exp_op), status, None, None, None,
+                     ev["counts"][1] if side else ev["counts"][0], ev["counts"][2] if side else ev["counts"][3], now))
         con.commit()
         print(f"{'*** NEW PICK' if status == 'open' else 'signal'} {status}: {q} -> {outcome[side] if outcome else side} @ {price} ({ag} agree, {op} oppose)")
     # settle
@@ -260,13 +277,13 @@ def cmd_run(a):
 def cmd_dashboard(a):
     combo, _ = load_combo()
     con = connect()
-    con.execute(PICKS_SQL)
+    ensure_picks_table(con)
     print(dashboard.build(con, combo, int(time.time()), expectation()))
 
 
 def cmd_summary(a):
     con = connect()
-    con.execute(PICKS_SQL)
+    ensure_picks_table(con)
     rows = con.execute("""SELECT strftime('%Y-W%W', t_entry, 'unixepoch'), COUNT(*), AVG(payout), AVG(entry_price),
         SUM(pnl) FROM paper_picks WHERE status='settled' GROUP BY 1 ORDER BY 1""").fetchall()
     exp = {"final": {"holdout": expectation()}} if HOLDOUT_FILE.exists() else None

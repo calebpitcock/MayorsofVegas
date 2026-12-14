@@ -86,3 +86,9 @@ Newest last. Each entry: date — decision — reason.
 
 - Polymarket game markets, Sep 15–Dec 14 2026, by reported trading volume: game winner $1,499M; spreads $665M; totals (O/U) $364M; player props ~$13M total (NBA ~$7.5M, NFL ~$5M; none for college hoops). Quarter/half markets are small.
 - Spreads/totals come as many lines per game (NBA ≈ 29 spread lines per game). Tracker stays game-winner only until the user decides.
+
+## 2026-12-14 — what if the other side piles in after a pick? (user question)
+
+- **Rule unchanged: a pick locks in when it fires**, same as the backtest (you'd already hold the bet).
+- Backtest check of the 175 picks, counts re-measured at game start: 27 (15%) no longer qualified by then, almost all because ≥2 top bettors had moved to the other side. Only 3 ended with MORE on the other side (all 3 won). Train+validation: those 21 picks did *better* (ROI +52.5% vs +18.3%). Holdout: 6 picks, 1 won (−64.7%). Small and contradictory → no evidence for a cancel/exit rule; using the holdout to add one would be tuning on it.
+- **Now tracked live** (`agree_now`, `oppose_now` in `paper_picks`, refreshed every run until the game starts) and shown as a ⚠ note on the pick card. Pre-registered check: after 50 settled paper picks, compare picks where opposition grew past 1 vs. the rest; consider an exit rule only if a fresh, separate test supports it.

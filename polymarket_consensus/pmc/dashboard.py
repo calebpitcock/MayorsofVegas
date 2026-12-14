@@ -105,7 +105,8 @@ def pick_card(p, tz):
     other = esc(p["other"])
     head = (f"<div class='card-top'><span>{LEAGUE_ICON.get(lg, '🎯')} {LEAGUE_NAME.get(lg, lg.upper())} · {when}</span>"
             f"{chip(p)}</div>")
-    sharps = (f"<div class='sharps'><b>{p['agree']}</b> of the top {p['N']} bettors are on {esc(p['outcome'])}"
+    when_txt = "" if p["status"] == "pending" else "When picked: "
+    sharps = (f"<div class='sharps'>{when_txt}<b>{p['agree']}</b> of the top {p['N']} bettors are on {esc(p['outcome'])}"
               f" · <b>{p['oppose']}</b> on {other}</div>")
     if p["status"] == "pending":
         body = (f"<div class='take'>TAKE <b>{esc(p['outcome'])}</b> <span class='muted'>vs {other}</span></div>"
@@ -126,7 +127,18 @@ def pick_card(p, tz):
             f"<div class='payout'>Paper bet ${C.STAKE:.0f} → wins <b>{fmt_money(win_amt)}</b> if right, loses ${C.STAKE:.0f} if wrong</div>")
     if p["status"] == "open" and p["game_start"] > time.time():
         line += f"<div class='muted'>Starts {countdown(p['game_start'])}</div>"
+    line += moved_note(p)
     return f"<div class='card pick {p['cls']}'>{head}{line}{sharps}</div>"
+
+
+def moved_note(p):
+    """Shown when top bettors moved after the pick. Informational: the pick stays (that is how it was backtested)."""
+    an, on = p.get("agree_now"), p.get("oppose_now")
+    if an is None or on is None or (on <= p["oppose"] and an >= p["agree"]):
+        return ""
+    return (f"<div class='moved'>⚠ Since the pick: now <b>{an}</b> top bettors on {esc(p['outcome'])}, "
+            f"<b>{on}</b> on {esc(p['other'])}. The pick still stands (the backtest kept picks like this; "
+            f"see DECISIONS.md, Dec 14).</div>")
 
 
 def chip(p):
@@ -154,10 +166,12 @@ def build(con, combo, now=None, expect=None):
     X, score, scope, N, y, w, K, M, dmin, band = combo["key"]
     con.execute(BOARD_SQL)
     cols = ["condition_id", "league", "question", "outcome", "side", "game_start", "entry_price", "fee_rate",
-            "agree", "oppose", "status", "payout", "pnl"]
+            "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now"]
     has = con.execute("SELECT 1 FROM sqlite_master WHERE name='paper_picks'").fetchone()
+    have = {r[1] for r in con.execute("PRAGMA table_info(paper_picks)")} if has else set()
+    sel = ", ".join(c if c in have else f"NULL AS {c}" for c in cols)
     picks = [dict(zip(cols, r)) for r in con.execute(
-        f"SELECT {', '.join(cols)} FROM paper_picks ORDER BY game_start")] if has else []
+        f"SELECT {sel} FROM paper_picks ORDER BY game_start")] if has else []
     outs = {}
     for p in picks:
         o = con.execute("SELECT outcomes FROM markets WHERE condition_id=?", (p["condition_id"],)).fetchone()
@@ -361,6 +375,7 @@ h1 { font-size:28px; margin:0; } h2 { font-size:19px; margin:28px 0 10px; }
 .pip { display:inline-block; width:11px; height:11px; border-radius:50%; border:1.5px solid var(--s2); margin-right:3px;
   vertical-align:-1px; } .pip.on { background:var(--s2); }
 .warn { color:var(--warn); }
+.moved { margin-top:6px; padding:6px 10px; border-radius:8px; background:var(--surface-2); color:var(--warn); font-size:14px; }
 details { margin-top:10px; } summary { cursor:pointer; color:var(--text-secondary); }
 table { border-collapse:collapse; font-size:14px; width:100%; margin-top:6px; }
 th,td { border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; }
