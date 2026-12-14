@@ -1,0 +1,320 @@
+"""Build the HTML report from the grid, the selection and the (single) holdout run.
+
+  python -m pmc.report            -> reports/report.html
+"""
+import html
+import json
+import pickle
+from datetime import datetime, timezone
+
+from . import config as C
+from .backtest import CHOICE_FILE, GRID_FILE, HOLDOUT_FILE
+from .db import connect
+
+COLORS = {"final": "var(--s1)", "favourite": "var(--s2)", "random_side": "var(--s3)", "top1_expert": "var(--s4)"}
+NAMES = {"final": "Consensus model", "favourite": "Always bet favourite", "random_side": "Random side",
+         "top1_expert": "Copy #1 expert"}
+
+
+def d(ts):
+    return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%d")
+
+
+def pct(x, nd=1):
+    return "–" if x is None or x != x else f"{100 * x:.{nd}f}%"
+
+
+def ci_txt(ci):
+    if not ci or ci[0] != ci[0]:
+        return "–", False
+    return f"{pct(ci[0])} to {pct(ci[1])}", ci[0] <= 0 <= ci[1]
+
+
+def esc(s):
+    return html.escape(str(s))
+
+
+# ------------------------------------------------------------------ SVG charts
+
+def line_chart(series, x_label, y_label, fmt_x, fmt_y, width=760, height=320, zero_line=True):
+    """series: list of (name, color, [(x, y), ...]). Simple, thin-line SVG with point tooltips."""
+    pts = [p for _, _, s in series for p in s]
+    if not pts:
+        return "<p class='muted'>No data.</p>"
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys + [0]), max(ys + [0])
+    if x1 == x0:
+        x1 = x0 + 1
+    if y1 == y0:
+        y1 = y0 + 1
+    pad = (y1 - y0) * 0.08
+    y0, y1 = y0 - pad, y1 + pad
+    L, R, T, B = 64, 150, 16, 44
+    W, H = width - L - R, height - T - B
+    sx = lambda x: L + (x - x0) / (x1 - x0) * W
+    sy = lambda y: T + (1 - (y - y0) / (y1 - y0)) * H
+    out = [f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='{esc(y_label)} by {esc(x_label)}'>"]
+    for i in range(5):                                    # recessive grid + y ticks
+        yv = y0 + (y1 - y0) * i / 4
+        out.append(f"<line x1='{L}' x2='{L + W}' y1='{sy(yv):.1f}' y2='{sy(yv):.1f}' class='grid'/>"
+                   f"<text x='{L - 8}' y='{sy(yv) + 4:.1f}' class='tick' text-anchor='end'>{esc(fmt_y(yv))}</text>")
+    for i in range(5):
+        xv = x0 + (x1 - x0) * i / 4
+        out.append(f"<text x='{sx(xv):.1f}' y='{T + H + 18}' class='tick' text-anchor='middle'>{esc(fmt_x(xv))}</text>")
+    if zero_line and y0 < 0 < y1:
+        out.append(f"<line x1='{L}' x2='{L + W}' y1='{sy(0):.1f}' y2='{sy(0):.1f}' class='zero'/>")
+    out.append(f"<text x='{L + W / 2}' y='{height - 6}' class='axis' text-anchor='middle'>{esc(x_label)}</text>")
+    out.append(f"<text x='14' y='{T + H / 2}' class='axis' text-anchor='middle' "
+               f"transform='rotate(-90 14 {T + H / 2})'>{esc(y_label)}</text>")
+    label_y = []
+    for name, color, s in series:
+        if not s:
+            continue
+        path = " ".join(f"{'M' if i == 0 else 'L'}{sx(x):.1f},{sy(y):.1f}" for i, (x, y) in enumerate(s))
+        out.append(f"<path d='{path}' fill='none' stroke='{color}' stroke-width='2' "
+                   f"stroke-linejoin='round' stroke-linecap='round'/>")
+        if len(s) <= 40:
+            for x, y in s:
+                out.append(f"<circle cx='{sx(x):.1f}' cy='{sy(y):.1f}' r='4' fill='{color}' class='pt'>"
+                           f"<title>{esc(name)} · {esc(fmt_x(x))}: {esc(fmt_y(y))}</title></circle>")
+        else:   # invisible hit targets so long curves still have tooltips
+            step = max(1, len(s) // 60)
+            for x, y in s[::step] + [s[-1]]:
+                out.append(f"<circle cx='{sx(x):.1f}' cy='{sy(y):.1f}' r='7' fill='transparent'>"
+                           f"<title>{esc(name)} · {esc(fmt_x(x))}: {esc(fmt_y(y))}</title></circle>")
+        ly = sy(s[-1][1])
+        while any(abs(ly - o) < 14 for o in label_y):     # avoid end-label collisions
+            ly += 14
+        label_y.append(ly)
+        out.append(f"<circle cx='{L + W + 10}' cy='{ly:.1f}' r='4' fill='{color}'/>"
+                   f"<text x='{L + W + 18}' y='{ly + 4:.1f}' class='lbl'>{esc(name)}</text>")
+    out.append("</svg>")
+    return "".join(out)
+
+
+# ------------------------------------------------------------------ report
+
+def stat_cells(s, ci=None):
+    if not s or not s.get("picks"):
+        return "<td>0</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td>"
+    ct, zero = ci_txt(ci)
+    flag = " <span class='flag' title='Interval includes 0: could be luck'>⚠ includes 0</span>" if zero else ""
+    return (f"<td>{s['picks']}</td><td>{pct(s['win_rate'])}</td><td>{pct(s['avg_price'])}</td>"
+            f"<td><b>{pct(s['roi'])}</b></td><td>{ct}{flag}</td><td>${s['max_dd']:,.0f}</td>"
+            f"<td>{s['picks_per_month']:.1f}</td>")
+
+
+HEAD = ("<th>Picks</th><th>Win rate</th><th>Avg implied prob.</th><th>ROI</th><th>95% CI (ROI)</th>"
+        "<th>Max drawdown</th><th>Picks / month</th>")
+
+
+def pool_txt(p):
+    sc = "overall" if p["scope"] == "all" else "per league"
+    return f"top {p['N']} {sc}, {p['score']}, {p['X']}-mo lookback"
+
+
+def verdict(h, base):
+    """Plain-English verdict from holdout numbers only."""
+    s, ci = h.get("final", {}), h.get("final_ci")
+    if not s or s.get("picks", 0) < C.MIN_PICKS_HOLDOUT:
+        return ("Not enough evidence", f"The final settings made only {s.get('picks', 0)} picks in the untouched "
+                f"test period (we need at least {C.MIN_PICKS_HOLDOUT}). We can't tell skill from luck.")
+    roi = s["roi"]
+    fav = base.get("favourite", {}).get("roi")
+    beats_fav = fav is None or roi > fav
+    if ci and ci[0] > 0 and beats_fav:
+        return ("Possible real edge (needs live confirmation)",
+                f"On games the model never saw while being tuned, it returned {pct(roi)} per bet, and even the "
+                f"pessimistic end of the range ({pct(ci[0])}) is above zero. It also beat simply backing the favourite. "
+                f"That's encouraging, but many settings were tried, so treat it as a hypothesis and confirm it with "
+                f"paper tracking before risking money.")
+    if roi > 0:
+        return ("No proven edge",
+                f"The model made {pct(roi)} per bet on the untouched test games, but the uncertainty range "
+                f"({ci_txt(ci)[0]}) includes zero (or it didn't beat the favourite baseline). This is what luck "
+                f"looks like as often as skill. Don't bet on it; paper-track it if you're curious.")
+    return ("No edge",
+            f"On the untouched test games the model lost {pct(-roi)} per bet after fees. Following these experts "
+            f"this way doesn't beat the market.")
+
+
+def build():
+    C.REPORT_DIR.mkdir(exist_ok=True)
+    con = connect()
+    grid = pickle.load(open(GRID_FILE, "rb"))
+    meta = grid["meta"]
+    choice = json.load(open(CHOICE_FILE)) if CHOICE_FILE.exists() else None
+    hold = json.load(open(HOLDOUT_FILE)) if HOLDOUT_FILE.exists() else None
+    audit = (C.ROOT / "AUDIT.md").read_text() if (C.ROOT / "AUDIT.md").exists() else None
+
+    n_trades = con.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+    by_lg = con.execute("""SELECT league, COUNT(*), MIN(game_start), MAX(game_start) FROM markets
+                           WHERE payout0 IS NOT NULL GROUP BY league ORDER BY league""").fetchall()
+    bots = con.execute("""SELECT lookback, reason, AVG(n) FROM bot_log GROUP BY lookback, reason
+                          ORDER BY lookback, reason""").fetchall()
+
+    parts = []
+    A = parts.append
+    # ---- verdict
+    if hold:
+        f = hold["final"]
+        base = {k: v["holdout"] for k, v in hold["baselines"].items()}
+        title, text = verdict({"final": f["holdout"], "final_ci": f["holdout"].get("ci")}, base)
+        A(f"<section class='verdict'><h2>Verdict: {esc(title)}</h2><p>{esc(text)}</p></section>")
+    else:
+        A("<section class='verdict'><h2>Verdict: pending</h2><p>The holdout test has not been run yet.</p></section>")
+
+    # ---- how to read
+    A("""<section><h2>How to read this</h2><ul>
+<li><b>ROI</b> = profit per $100 bet. +5% means $5 profit per $100 on average, after fees.</li>
+<li><b>Avg implied probability</b> = the average price we paid. Paying 60¢ means the market thought the side had a
+60% chance. To make money, the <b>win rate</b> has to beat this number by enough to cover fees.</li>
+<li><b>95% CI</b> = the range the true ROI plausibly sits in. If it includes 0, the result could be luck (⚠).</li>
+<li><b>Train / validation / holdout</b> = three time periods in order. Settings were searched on train, a shortlist
+was compared on validation, and the single final choice was run <b>once</b> on holdout, games it never saw.</li>
+<li><b>Max drawdown</b> = the worst peak-to-bottom loss in dollars along the way (flat $100 bets).</li></ul></section>""")
+
+    # ---- data
+    rows = "".join(f"<tr><td>{esc(lg.upper())}</td><td>{n:,}</td><td>{d(a)} → {d(b)}</td></tr>" for lg, n, a, b in by_lg)
+    A(f"""<section><h2>Data</h2><p>{sum(r[1] for r in by_lg):,} resolved game-winner markets and {n_trades:,}
+trade rows from Polymarket's public APIs. Backtest period (after the {max(meta['lookbacks'])}-month warm-up used
+to rank experts): {meta['n_markets']:,} markets from {d(meta['bt_start'])}. Train &lt; {d(meta['t1'])} ≤ validation
+&lt; {d(meta['t2'])} ≤ holdout.</p><table><tr><th>League</th><th>Markets</th><th>Games</th></tr>{rows}</table>""")
+    brow = "".join(f"<tr><td>{X} mo</td><td>{esc(r)}</td><td>{v:,.0f}</td></tr>" for X, r, v in bots)
+    A(f"""<details><summary>Bot / market-maker filter (average wallets per month)</summary>
+<p>Of the wallets with ≥{C.MIN_RESOLVED_MARKETS} resolved markets in the lookback window, these were removed
+before ranking. A wallet can trip several rules.</p><table><tr><th>Lookback</th><th>Reason</th><th>Avg wallets</th></tr>{brow}</table></details></section>""")
+
+    # ---- search summary + top combos
+    if choice:
+        A(f"""<section><h2>The search</h2><p><b>{choice['n_combos_tested']:,}</b> setting combinations were tested.
+{choice['n_eligible_train']:,} had at least {C.MIN_PICKS_TRAIN} picks in train, and {choice['n_stable_candidates']:,}
+of those had enough neighbouring settings to judge stability. With this many tries, the best-looking train
+result is expected to be inflated by luck. That's why the choice was confirmed on validation and then on
+holdout.</p><p class='muted'>Rule: {esc(choice['rule'])}.</p>""")
+        A("<table class='wide'><tr><th></th><th>K</th><th>M</th><th>Pool</th><th>Y</th><th>W (h)</th><th>D (min)</th>"
+          "<th>Price band</th><th>Period</th>" + HEAD + "</tr>")
+        for i, r in enumerate(choice["shortlist"], 1):
+            p = r["params"]
+            chosen = r["key"] == choice["chosen"]["key"]
+            mark = "★" if chosen else str(i)
+            for j, (lab, s, ci) in enumerate((("train", r["train"], r["train_ci"]), ("valid", r["valid"], r["valid_ci"]))):
+                lead = (f"<td rowspan='2'>{mark}</td><td rowspan='2'>{p['K']}</td><td rowspan='2'>{p['M']}</td>"
+                        f"<td rowspan='2'>{esc(pool_txt(p))}</td><td rowspan='2'>{p['Y']}</td><td rowspan='2'>{p['W']}</td>"
+                        f"<td rowspan='2'>{p['D']}</td><td rowspan='2'>{esc(p['band'])}</td>") if j == 0 else ""
+                A(f"<tr class='{'chosen' if chosen else ''}'>{lead}<td>{lab}</td>{stat_cells(s, ci)}</tr>")
+        A("</table><p class='muted'>★ = final choice. K = experts agreeing, M = max experts opposing, "
+          "Y = position size vs. that expert's median bet, W = how recently positions were opened before the game, "
+          "D = delay before we bet.</p></section>")
+
+    if hold:
+        p = hold["params"]
+        A(f"""<section><h2>Final settings</h2><p>Bet when at least <b>{p['K']}</b> experts ({esc(pool_txt(p))}) hold
+the same side with positions ≥ <b>{p['Y']}×</b> their usual bet, opened within <b>{p['W']}</b> hours of the start,
+and at most <b>{p['M']}</b> experts are on the other side. Enter <b>{p['D']}</b> minute(s) later at the market price,
+paying the fee. Price band: {esc(p['band'])}.</p>""")
+        A("<table><tr><th>Period</th>" + HEAD + "</tr>")
+        for sp in ("train", "valid", "holdout"):
+            s = hold["final"][sp]
+            A(f"<tr class='{'chosen' if sp == 'holdout' else ''}'><td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
+        A("</table></section>")
+
+        # ---- baselines
+        A("<section><h2>Compared with simple strategies</h2><p>On the same games and the same entry times as the "
+          "model (except 'Copy #1 expert', which bets whenever the single top-ranked expert takes a meaningful "
+          "position).</p><table><tr><th>Strategy</th><th>Period</th>" + HEAD + "</tr>")
+        for name in ("final", "favourite", "random_side", "top1_expert"):
+            src = hold["final"] if name == "final" else hold["baselines"][name]
+            for sp in ("valid", "holdout"):
+                s = src[sp]
+                A(f"<tr><td><span class='sw' style='background:{COLORS[name]}'></span>{NAMES[name]}</td>"
+                  f"<td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
+        A("</table></section>")
+
+        # ---- equity curve
+        series = []
+        for name in ("final", "favourite", "random_side", "top1_expert"):
+            cum, pts = 0.0, []
+            for t, pnl in hold["holdout_curves"].get(name, []):
+                cum += pnl
+                pts.append((t, cum))
+            series.append((NAMES[name], COLORS[name], pts))
+        A("<section><h2>Holdout equity curve</h2><p>Cumulative profit from flat $100 bets on the untouched test "
+          "period, in order of bet time.</p>"
+          + line_chart(series, "Date", "Cumulative profit ($)", d, lambda v: f"${v:,.0f}") + "</section>")
+
+        # ---- ROI vs K
+        series = []
+        for sp, col in (("train", "var(--s1)"), ("valid", "var(--s2)"), ("holdout", "var(--s3)")):
+            pts = [(int(k), v[sp]["roi"]) for k, v in sorted(hold["roi_vs_k"].items(), key=lambda kv: int(kv[0]))
+                   if v[sp].get("picks", 0) >= 10]
+            series.append((sp.capitalize(), col, pts))
+        A("<section><h2>ROI vs. number of agreeing experts (K)</h2><p>All other settings fixed at the final choice. "
+          "Points with fewer than 10 picks are hidden. A real effect should rise (or hold) with K in every period, "
+          "not just in train.</p>" + line_chart(series, "K (experts agreeing)", "ROI", lambda v: f"{v:.0f}", pct) + "</section>")
+        trows = "".join(f"<tr><td>{k}</td>" + "".join(
+            f"<td>{v[sp].get('picks', 0)}</td><td>{pct(v[sp].get('roi'))}</td>" for sp in ("train", "valid", "holdout"))
+            + "</tr>" for k, v in sorted(hold["roi_vs_k"].items(), key=lambda kv: int(kv[0])))
+        A("<details><summary>Table view</summary><table><tr><th>K</th><th>Train picks</th><th>Train ROI</th>"
+          f"<th>Valid picks</th><th>Valid ROI</th><th>Holdout picks</th><th>Holdout ROI</th></tr>{trows}</table></details>")
+
+        # ---- by sport
+        A("<section><h2>Results by league (final settings)</h2><table><tr><th>League</th><th>Period</th>"
+          "<th>Picks</th><th>Win rate</th><th>Avg implied prob.</th><th>ROI</th></tr>")
+        for sp in ("train", "valid", "holdout"):
+            for lg, s in hold["final"][sp]["by_league"].items():
+                if s.get("picks"):
+                    A(f"<tr><td>{lg.upper()}</td><td>{sp}</td><td>{s['picks']}</td><td>{pct(s['win_rate'])}</td>"
+                      f"<td>{pct(s['avg_price'])}</td><td>{pct(s['roi'])}</td></tr>")
+        A("</table></section>")
+
+    # ---- assumptions & audit
+    A(f"""<section><h2>Key assumptions</h2><ul>
+<li>Experts are re-picked every month using only games that had already finished. No hindsight.</li>
+<li>Entry price = the last price someone actually paid to buy our side, at or before our entry time (≤6h old),
+never the experts' own fills. Taker fees by date: 0 before Feb 2026, 3% from Mar 30 (Feb 18 for college basketball),
+5% from Jul 10, 2026 (fee = rate × p × (1−p) per share).</li>
+<li>Flat $100 per pick. Our own bet's price impact is ignored, which may flatter thin college games.</li>
+<li>Only game-winner markets in NBA, college basketball, NFL and college football. Full details in DECISIONS.md.</li></ul></section>""")
+    A("<section><h2>Independent audit</h2>" + (f"<pre class='audit'>{esc(audit)}</pre>" if audit else
+      "<p class='muted'>Audit not yet included.</p>") + "</section>")
+
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Polymarket consensus backtest</title>
+<style>
+.viz-root {{ color-scheme: light; --surface-1:#ffffff; --surface-2:#f6f6f6; --text-primary:#191919;
+  --text-secondary:#666666; --grid:#e6e6e6; --border:#dddddd;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --hl:#eef5fd; --warn:#a15c00; }}
+@media (prefers-color-scheme: dark) {{ :root:where(:not([data-theme="light"])) .viz-root {{ color-scheme: dark;
+  --surface-1:#191919; --surface-2:#222222; --text-primary:#efefef; --text-secondary:#9c9c9c; --grid:#2e2e2e;
+  --border:#383838; --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --hl:#1d2a3a; --warn:#fbb315; }} }}
+body {{ margin:0; }}
+.viz-root {{ background:var(--surface-1); color:var(--text-primary); font:15px/1.5 system-ui,-apple-system,sans-serif;
+  max-width:1100px; margin:0 auto; padding:24px; }}
+h1 {{ font-size:26px; margin:0 0 4px; }} h2 {{ font-size:19px; margin:28px 0 8px; }}
+.muted {{ color:var(--text-secondary); font-size:13px; }}
+.verdict {{ background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:4px 18px; }}
+table {{ border-collapse:collapse; font-size:13px; margin:8px 0; }}
+th,td {{ border-bottom:1px solid var(--border); padding:5px 8px; text-align:right; vertical-align:top; }}
+th:first-child,td:first-child {{ text-align:left; }} th {{ color:var(--text-secondary); font-weight:600; }}
+tr.chosen td {{ background:var(--hl); }}
+.flag {{ color:var(--warn); white-space:nowrap; }}
+.sw {{ display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; }}
+svg {{ width:100%; height:auto; max-width:760px; }}
+svg .grid {{ stroke:var(--grid); stroke-width:1; }} svg .zero {{ stroke:var(--text-secondary); stroke-width:1; }}
+svg .tick,svg .axis,svg .lbl {{ fill:var(--text-secondary); font-size:12px; }} svg .lbl {{ fill:var(--text-primary); }}
+svg .pt {{ stroke:var(--surface-1); stroke-width:2; }}
+pre.audit {{ white-space:pre-wrap; background:var(--surface-2); padding:12px; border-radius:6px; font-size:12.5px; }}
+</style></head><body><div class="viz-root">
+<h1>Polymarket "consensus of experts" backtest</h1>
+<p class="muted">Basketball &amp; American football game-winner markets · generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · read-only research, no orders placed</p>
+{''.join(parts)}
+</div></body></html>"""
+    out = C.REPORT_DIR / "report.html"
+    out.write_text(page)
+    print(out)
+
+
+if __name__ == "__main__":
+    build()

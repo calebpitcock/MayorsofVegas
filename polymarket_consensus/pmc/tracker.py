@@ -1,0 +1,203 @@
+"""Paper tracker (read-only; never places orders, never uses keys).
+
+  python -m pmc.tracker approve          # freeze the final combo you approved -> data/approved_combo.json
+  python -m pmc.tracker run              # run on a schedule (e.g. every 15 min)
+  python -m pmc.tracker summary          # weekly live-vs-backtest summary -> reports/paper_summary.md
+
+`run` does: refresh markets -> pull trades (new closed markets + upcoming games) ->
+rebuild the expert pool with the same rolling rule if a new month started ->
+flag picks on upcoming games -> settle resolved picks -> export CSV.
+"""
+import argparse
+import csv
+import json
+import time
+from datetime import datetime, timezone
+
+from . import api
+from . import config as C
+from .backtest import CHOICE_FILE, HOLDOUT_FILE
+from .core import bet_pnl, fee_rate_at, first_fire, side0_delta, sweep_market
+from .db import connect
+from .experts import build_pools, build_wallet_market, months_between
+from .fetch import pull_markets_trades, scan_events
+from .timeutil import add_months, iso, month_start
+
+APPROVED = C.DATA_DIR / "approved_combo.json"
+CSV_OUT = C.DATA_DIR / "paper_picks.csv"
+
+PICKS_SQL = """CREATE TABLE IF NOT EXISTS paper_picks (
+    condition_id TEXT PRIMARY KEY, league TEXT, question TEXT, outcome TEXT, side INTEGER,
+    game_start INTEGER, t_signal INTEGER, t_detected INTEGER, t_entry INTEGER,
+    entry_price REAL, price_source TEXT, fee_rate REAL, agree INTEGER, oppose INTEGER,
+    experts_agree TEXT, experts_oppose TEXT, status TEXT, payout REAL, pnl REAL, settled_at INTEGER)"""
+
+
+def best_ask(token_id):
+    """Current lowest ask from the public order book (read-only GET)."""
+    try:
+        b = api.get(f"{C.CLOB}/book", {"token_id": token_id})
+    except Exception:
+        return None
+    asks = [float(a["price"]) for a in b.get("asks") or []]
+    return min(asks) if asks else None
+
+
+def cmd_approve(a):
+    ch = json.load(open(CHOICE_FILE))
+    out = dict(key=ch["chosen"]["key"], params=ch["chosen"]["params"], lookbacks=ch.get("lookbacks"),
+               approved_at=int(time.time()))
+    json.dump(out, open(APPROVED, "w"), indent=1)
+    print("approved:", out["params"])
+
+
+def refresh(con, now):
+    lo = datetime.fromtimestamp(now - 40 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    hi = datetime.fromtimestamp(now + 4 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    mid = datetime.fromtimestamp(now - 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for lg in C.LEAGUES:
+        scan_events(con, lg, lo, hi, closed="true")
+        scan_events(con, lg, mid, hi, closed="false")
+    closed = con.execute("""SELECT condition_id, token0, token1 FROM markets WHERE closed=1 AND payout0 IS NOT NULL
+        AND closed_time >= ?""", (now - 40 * 86400,)).fetchall()
+    pull_markets_trades(con, closed, quiet=True)                    # cached once pulled
+    upcoming = con.execute("""SELECT condition_id, token0, token1 FROM markets WHERE closed=0
+        AND game_start > ? AND game_start < ?""", (now, now + 4 * 86400)).fetchall()
+    pull_markets_trades(con, upcoming, force=True, quiet=True)      # live: re-pull every run
+    return upcoming
+
+
+def ensure_pools(con, now, lookback):
+    m = month_start(now)
+    have = con.execute("SELECT 1 FROM sqlite_master WHERE name='pools'").fetchone() and \
+        con.execute("SELECT 1 FROM pools WHERE month=? AND lookback=? LIMIT 1", (m, lookback)).fetchone()
+    if have:
+        return
+    print("new month: rebuilding expert pools with the same rolling rule ...", flush=True)
+    build_wallet_market(con)
+    lo = con.execute("SELECT MIN(game_start) FROM markets WHERE payout0 IS NOT NULL").fetchone()[0]
+    build_pools(con, months_between(lo, add_months(m, 1)), sorted(set(C.LOOKBACK_MONTHS) | {lookback}),
+                list(C.LEAGUES))
+
+
+def cmd_run(a):
+    if not APPROVED.exists():
+        raise SystemExit("No approved combo. Review the report, then run: python -m pmc.tracker approve")
+    combo = json.load(open(APPROVED))
+    X, score, scope, N, y, w, k, mm, dmin, band = combo["key"]
+    con = connect()
+    con.execute(PICKS_SQL)
+    now = int(time.time())
+    upcoming = refresh(con, now)
+    ensure_pools(con, now, X)
+    m = month_start(now)
+    months = (add_months(m, -1), m)          # a market's pre-game trading can span a month boundary
+    med = {mo: dict(con.execute("SELECT wallet, median_bet FROM median_bets WHERE month=? AND lookback=?", (mo, X)))
+           for mo in months}
+    for cid, tok0, tok1 in upcoming:
+        if con.execute("SELECT 1 FROM paper_picks WHERE condition_id=?", (cid,)).fetchone():
+            continue
+        lg, start, q, outs = con.execute("SELECT league, game_start, question, outcomes FROM markets WHERE condition_id=?",
+                                         (cid,)).fetchone()
+        sc = "all" if scope == "all" else lg
+        pools = {mo: {w_ for (w_,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=?
+                 AND score=? AND scope=? AND rank<=?""", (mo, X, score, sc, N))} for mo in months}
+        pool = pools[months[0]] | pools[m]
+        evs = []
+        for ts, wal, oi, sd, p, sz in con.execute("""SELECT ts, wallet, outcome_index, side, price, size FROM trades
+                WHERE condition_id=? AND ts<=? ORDER BY ts""", (cid, now)):
+            if wal in pool:
+                d, p0 = side0_delta(oi, sd, p, sz)
+                evs.append((ts, wal, d, p0))
+        if not evs:
+            continue
+        series = sweep_market(evs, start, pools, med, (y,), boundaries=[m])[y]
+        f = first_fire(series, start, None if w is None else w * 3600, k, mm)
+        if not f:
+            continue
+        t_sig, side, ag, op = f
+        quals = series[-1][1]
+        exp_ag = [x[0] for x in quals if x[1] == side]
+        exp_op = [x[0] for x in quals if x[1] != side]
+        status, price, t_entry, src = "pending_delay", None, None, None
+        if now >= t_sig + dmin * 60 and now < start:
+            price = best_ask(tok0 if side == 0 else tok1)
+            t_entry, src = now, "clob_best_ask"
+            if price is None:
+                status = "skipped_no_price"
+            elif band and not (band[0] <= price <= band[1]):
+                status = "skipped_price_band"
+            else:
+                status = "open"
+        elif now >= start:
+            status = "skipped_started"
+        if status == "pending_delay":
+            continue      # re-evaluated next run; first_fire is deterministic for t <= now
+        outcome = json.loads(outs or "[]")
+        con.execute("INSERT INTO paper_picks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, lg, q, outcome[side] if len(outcome) > side else str(side), side, start, t_sig, now,
+                     t_entry, price, src, fee_rate_at(now, lg, C.FEE_SCHEDULE), ag, op, json.dumps(exp_ag),
+                     json.dumps(exp_op), status, None, None, None))
+        con.commit()
+        print(f"PICK {status}: {q} -> {outcome[side] if outcome else side} @ {price} ({ag} agree, {op} oppose)")
+    # settle
+    for cid, side, price, fee in con.execute("""SELECT p.condition_id, p.side, p.entry_price, p.fee_rate FROM paper_picks p
+            WHERE p.status='open'""").fetchall():
+        r = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (cid,)).fetchone()
+        if r and r[0] is not None:
+            payout = r[0] if side == 0 else r[1]
+            con.execute("UPDATE paper_picks SET status='settled', payout=?, pnl=?, settled_at=? WHERE condition_id=?",
+                        (payout, bet_pnl(price, payout, fee, C.STAKE), now, cid))
+    con.commit()
+    cur = con.execute("SELECT * FROM paper_picks ORDER BY t_detected")
+    with open(CSV_OUT, "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow([c[0] for c in cur.description])
+        wr.writerows(cur.fetchall())
+    print(f"run done {iso(now)}; picks logged in SQLite table paper_picks and {CSV_OUT}")
+
+
+def cmd_summary(a):
+    con = connect()
+    con.execute(PICKS_SQL)
+    rows = con.execute("""SELECT strftime('%Y-W%W', t_entry, 'unixepoch'), COUNT(*), AVG(payout), AVG(entry_price),
+        SUM(pnl) FROM paper_picks WHERE status='settled' GROUP BY 1 ORDER BY 1""").fetchall()
+    exp = json.load(open(HOLDOUT_FILE)) if HOLDOUT_FILE.exists() else None
+    L = ["# Paper tracking: weekly summary", "", f"Generated {iso(int(time.time()))}", ""]
+    if exp:
+        h = exp["final"]["holdout"]
+        L += [f"**Backtest expectation (holdout):** ROI {100*h.get('roi', 0):.1f}% "
+              f"(95% CI {100*h['ci'][0]:.1f}% to {100*h['ci'][1]:.1f}%), win rate {100*h.get('win_rate', 0):.1f}%, "
+              f"{h.get('picks_per_month', 0):.1f} picks/month.", ""]
+    L += ["| Week | Picks | Win rate | Avg price | P&L | ROI |", "|---|---|---|---|---|---|"]
+    tot_n = tot_p = 0
+    for wk, n, wr, ap, pnl in rows:
+        tot_n += n
+        tot_p += pnl
+        L.append(f"| {wk} | {n} | {100*wr:.0f}% | {ap:.2f} | ${pnl:,.0f} | {100*pnl/(n*C.STAKE):.1f}% |")
+    if tot_n:
+        L += ["", f"**Total:** {tot_n} settled picks, P&L ${tot_p:,.0f}, ROI {100*tot_p/(tot_n*C.STAKE):.1f}%."]
+        if exp:
+            lo, hi = exp["final"]["holdout"]["ci"]
+            live = tot_p / (tot_n * C.STAKE)
+            where = "inside" if lo <= live <= hi else "outside"
+            L.append(f"Live ROI is **{where}** the backtest's 95% range. With fewer than ~100 picks, "
+                     f"expect big swings either way; don't read much into it yet.")
+    skipped = con.execute("SELECT status, COUNT(*) FROM paper_picks WHERE status LIKE 'skipped%' GROUP BY 1").fetchall()
+    if skipped:
+        L += ["", "Signals that fired but could not be entered: " + ", ".join(f"{s}: {n}" for s, n in skipped)]
+    C.REPORT_DIR.mkdir(exist_ok=True)
+    out = C.REPORT_DIR / "paper_summary.md"
+    out.write_text("\n".join(L) + "\n")
+    print(out)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["approve", "run", "summary"])
+    a = ap.parse_args(argv)
+    {"approve": cmd_approve, "run": cmd_run, "summary": cmd_summary}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
