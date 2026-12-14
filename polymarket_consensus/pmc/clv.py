@@ -63,22 +63,17 @@ def cmd_clv(a):
     mk = pd.read_sql("""SELECT condition_id, market_type, game_start, closed_time FROM markets
         WHERE payout0 IS NOT NULL AND game_start IS NOT NULL""", con)
     mk["c0"] = mk.condition_id.map(close)
-    pre = pd.read_sql("SELECT * FROM wallet_market_pre", con).merge(mk, on="condition_id")
+    pre = pd.read_sql("""SELECT wallet, condition_id, n_trades, in0_sh, in0_usd, in1_sh, in1_usd,
+        bought0 * bought1 AS both FROM wallet_market_pre""", con).merge(mk, on="condition_id")
     pre = pre[pre.c0.notna()]
     pre["clv"] = pre.in0_sh * pre.c0 - pre.in0_usd + pre.in1_sh * (1 - pre.c0) - pre.in1_usd
     pre["stake"] = pre.in0_usd + pre.in1_usd
-    pre["both"] = pre.bought0 * pre.bought1
-    # actual results (same table and metric as the profit-ranked check)
-    wm = pd.read_sql("""SELECT wallet, condition_id, market_type, closed_time, buy_usd, sell_usd, buy0, sell0, buy1,
-        sell1, payout0, payout1 FROM wallet_market""", con)
-    wm["pnl"] = wm.sell_usd - wm.buy_usd + (wm.buy0 - wm.sell0) * wm.payout0 + (wm.buy1 - wm.sell1) * wm.payout1
-    wm["month"] = [month_start(int(t)) for t in wm.closed_time]
     pre["month_c"] = [month_start(int(t)) for t in pre.closed_time]
+    pre = pre[["wallet", "market_type", "game_start", "closed_time", "month_c", "clv", "stake", "both", "n_trades"]]
     months = [add_months(1764547200, i) for i in range(12)]          # Dec 2025 .. Nov 2026
-    report = {}
-    for mt in C.MARKET_TYPES:
-        P, W = pre[pre.market_type == mt], wm[wm.market_type == mt]
-        rows = []
+    tops = {}
+    for mt in C.MARKET_TYPES:                                        # 1) rankings, from pre-game data only
+        P = pre[pre.market_type == mt]
         for m in months:
             lo = add_months(m, -3)
             win = P[(P.game_start >= lo) & (P.game_start < m) & (P.closed_time < m)]
@@ -87,13 +82,29 @@ def cmd_clv(a):
             g = g[(g.n >= C.MIN_RESOLVED_MARKETS) & (g.stake > 0) & (g.both < C.BOT_BOTH_SIDES_RATE)
                   & (g.trades / g.n < C.BOT_TRADES_PER_MARKET) & (g.trades < C.BOT_TOTAL_TRADES)]
             g["rate"] = g.clv / g.stake
-            top = set(g.sort_values("rate", ascending=False).head(200).index)
+            top = g.sort_values("rate", ascending=False).head(200)
+            tops[(mt, m)] = (len(g), set(top.index), float(top.rate.mean()) if len(top) else None)
+    # 2) actual results of those wallets only (same table and metric as the profit-ranked check)
+    allw = set().union(*(t[1] for t in tops.values()))
+    con.execute("DROP TABLE IF EXISTS temp.topw")
+    con.execute("CREATE TEMP TABLE topw(wallet TEXT PRIMARY KEY)")
+    con.executemany("INSERT INTO temp.topw VALUES (?)", [(w,) for w in allw])
+    wm = pd.read_sql("""SELECT w.wallet, w.market_type, w.closed_time, w.buy_usd,
+        w.sell_usd - w.buy_usd + (w.buy0 - w.sell0) * w.payout0 + (w.buy1 - w.sell1) * w.payout1 AS pnl
+        FROM wallet_market w JOIN temp.topw t ON t.wallet = w.wallet""", con)
+    wm["month"] = [month_start(int(t)) for t in wm.closed_time]
+    report = {}
+    for mt in C.MARKET_TYPES:
+        P, W = pre[pre.market_type == mt], wm[wm.market_type == mt]
+        rows = []
+        for m in months:
+            n_ranked, top, past = tops[(mt, m)]
             nxt = W[(W.month == m) & W.wallet.isin(top)]
             nclv = P[(P.month_c == m) & P.wallet.isin(top)]
-            rows.append(dict(month=iso(m)[:7], ranked=len(g), top=len(top), bets=len(nxt),
+            rows.append(dict(month=iso(m)[:7], ranked=n_ranked, top=len(top), bets=len(nxt),
                              pnl=float(nxt.pnl.sum()), staked=float(nxt.buy_usd.sum()),
                              next_clv=float(nclv.clv.sum() / nclv.stake.sum()) if nclv.stake.sum() else None,
-                             past_clv=float(g.loc[list(top), "rate"].mean()) if top else None))
+                             past_clv=past))
         df = pd.DataFrame(rows)
         df["roi"] = df.pnl / df.staked.replace(0, np.nan)
         tot = df.pnl.sum() / df.staked.sum() if df.staked.sum() else float("nan")
