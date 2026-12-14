@@ -25,18 +25,22 @@ def side0_delta(outcome_index, side, price, size):
 
 
 class NetPosition:
-    """Net exposure E (side-0 shares) and cost basis C (USD) of the current net side."""
-    __slots__ = ("E", "C")
+    """Net exposure E (side-0 shares), cost basis C (USD) of the current net side, and
+    opened_at = time the current net side was opened (from flat or by flipping)."""
+    __slots__ = ("E", "C", "opened_at")
 
     def __init__(self):
         self.E = 0.0
         self.C = 0.0
+        self.opened_at = None
 
-    def apply(self, d, p0):
+    def apply(self, d, p0, t=None):
         if d == 0:
             return
         p_dir = p0 if d > 0 else 1.0 - p0          # price paid for the side we move toward
         if self.E == 0 or (self.E > 0) == (d > 0):  # opening / adding
+            if self.E == 0:
+                self.opened_at = t
             self.E += d
             self.C += abs(d) * p_dir
         elif abs(d) <= abs(self.E):                 # reducing
@@ -44,11 +48,12 @@ class NetPosition:
             self.E += d
             self.C *= frac
             if abs(self.E) < 1e-9:
-                self.E, self.C = 0.0, 0.0
+                self.E, self.C, self.opened_at = 0.0, 0.0, None
         else:                                       # flipping to the other side
             rem = abs(d) - abs(self.E)
             self.E = rem if d > 0 else -rem
             self.C = rem * p_dir
+            self.opened_at = t
 
     @property
     def side(self):
@@ -91,14 +96,13 @@ def sweep_market(events, start, pools, med_bets, y_values, boundaries=()):
     y_values   : sizes of the "meaningful position" threshold (multiples of median bet).
     boundaries : extra evaluation times (month starts) where pool membership changes.
 
-    Returns {y: list of (ts, quals)} where quals is a list of (wallet, side, qual_since)
+    Returns {y: list of (ts, quals)} where quals is a list of (wallet, side, opened_at)
     for every pool wallet holding a meaningful position at ts (state AFTER the fills at ts).
-    qual_since is when the position became meaningful, tracked whether or not the wallet
-    was in the pool yet (a wallet joining the pool at a month start keeps its real open time).
-    med_bets should therefore cover every ranked wallet, not only pool members.
+    opened_at is when the wallet opened its current net side (a raw position fact, so it
+    does not reset when the wallet joins the pool or its median bet changes at a month start).
+    med_bets should cover every ranked wallet, not only pool members.
     """
     pos = {}
-    qual = {y: {} for y in y_values}         # y -> wallet -> (side, since)
     out = {y: [] for y in y_values}
     evs = [e for e in events if e[0] < start]
     times = sorted(set([e[0] for e in evs] + [b for b in boundaries if b < start]))
@@ -106,29 +110,21 @@ def sweep_market(events, start, pools, med_bets, y_values, boundaries=()):
     for t in times:
         while i < len(evs) and evs[i][0] == t:   # apply every fill visible at t
             _, w, d, p0 = evs[i]
-            pos.setdefault(w, NetPosition()).apply(d, p0)
+            pos.setdefault(w, NetPosition()).apply(d, p0, t)
             i += 1
         m = pool_month_for(t)
         pool = pools.get(m, set())
         mb = med_bets.get(m, {})
         for y in y_values:
-            q = qual[y]
-            for w, p in pos.items():
-                s = p.side
-                ok = s is not None and mb.get(w, 0) > 0 and p.C >= y * mb[w]
-                prev = q.get(w)
-                if ok:
-                    if prev is None or prev[0] != s:
-                        q[w] = (s, t)
-                elif prev is not None:
-                    del q[w]
-            out[y].append((t, [(w, s, since) for w, (s, since) in q.items() if w in pool]))
+            out[y].append((t, [(w, p.side, p.opened_at) for w, p in pos.items()
+                               if w in pool and p.side is not None and mb.get(w, 0) > 0
+                               and p.C >= y * mb[w]]))
     return out
 
 
 def counts_at(quals, start, w_sec):
     """(agree0, agree1, any0, any1): agree_s counts meaningful positions on side s that
-    became meaningful within w_sec before start (None = any time); any_s ignores the window
+    were opened within w_sec before start (None = any time); any_s ignores the window
     (used for the 'at most M opposing' rule)."""
     a = [0, 0]
     n = [0, 0]
@@ -211,6 +207,14 @@ def price_at(series_side, tau, max_age):
     if j < 0 or tau - ts[j] > max_age:
         return None
     return ps[j]
+
+
+def market_fee_rate(fees_enabled, rate, ts, league, schedule):
+    """Fee rate for a fill: the market's own Gamma feeSchedule when known (it is per market and
+    historical: old markets show feesEnabled=false), else the dated fallback schedule."""
+    if fees_enabled is not None and fees_enabled == fees_enabled:
+        return float(rate or 0.0) if fees_enabled else 0.0
+    return fee_rate_at(ts, league, schedule)
 
 
 def fee_rate_at(ts, league, schedule):

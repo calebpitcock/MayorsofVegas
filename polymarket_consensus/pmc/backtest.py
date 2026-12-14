@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from . import config as C
-from .core import (aggressor_series, bet_pnl, fee_rate_at, fire_table, price_at,
+from .core import (aggressor_series, bet_pnl, fire_table, market_fee_rate, price_at,
                    side0_delta, sweep_market)
 from .db import connect
 from .timeutil import add_months, iso, month_start
@@ -44,8 +44,8 @@ def pooldefs(lookbacks):
 
 
 def load_context(con, lookbacks):
-    mk = pd.read_sql("""SELECT m.condition_id, m.league, m.game_start, m.closed_time, m.payout0, m.payout1
-        FROM markets m WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL
+    mk = pd.read_sql("""SELECT m.condition_id, m.league, m.game_start, m.closed_time, m.payout0, m.payout1,
+        m.fees_enabled, m.fee_rate FROM markets m WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='all')
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='taker')
         ORDER BY m.game_start""", con)
@@ -78,7 +78,7 @@ def load_context(con, lookbacks):
     con.execute("DROP TABLE IF EXISTS temp.cand")
     con.execute("CREATE TEMP TABLE cand(wallet TEXT PRIMARY KEY)")
     con.executemany("INSERT INTO temp.cand VALUES (?)", [(w,) for w in cand])
-    events = {}
+    events, own = {}, set()
     for cid, ts, w, oi, sd, p, sz in con.execute("""
             SELECT t.condition_id, t.ts, t.wallet, t.outcome_index, t.side, t.price, t.size
             FROM trades t JOIN temp.cand c ON c.wallet=t.wallet
@@ -86,15 +86,21 @@ def load_context(con, lookbacks):
             WHERE m.game_start >= ? AND t.ts < m.game_start ORDER BY t.condition_id, t.ts""", (bt_start,)):
         d, p0 = side0_delta(oi, sd, p, sz)
         events.setdefault(cid, []).append((ts, w, d, p0))
-    taker = {}
-    for cid, oi, sd, p, ts in con.execute("""
-            SELECT t.condition_id, t.outcome_index, t.side, t.price, t.ts FROM taker_trades t
+        own.add((cid, ts, oi, sd, round(p, 6), round(sz, 6)))
+    # Our entry price must never be an expert's own fill: drop taker rows that match a fill by ANY
+    # candidate expert wallet (same market, second, outcome, side, price, size). Conservative.
+    taker, n_drop = {}, 0
+    for cid, oi, sd, p, sz, ts in con.execute("""
+            SELECT t.condition_id, t.outcome_index, t.side, t.price, t.size, t.ts FROM taker_trades t
             JOIN markets m ON m.condition_id=t.condition_id
             WHERE m.game_start >= ? AND t.ts < m.game_start""", (bt_start,)):
+        if (cid, ts, oi, sd, round(p, 6), round(sz, 6)) in own:
+            n_drop += 1
+            continue
         taker.setdefault(cid, []).append((oi, sd, p, ts))
     agg = {cid: aggressor_series(rows) for cid, rows in taker.items()}
     return dict(test=test, bt_start=bt_start, t1=t1, t2=t2, pools=pools, union=union, med=med,
-                events=events, agg=agg, lookbacks=lookbacks)
+                events=events, agg=agg, lookbacks=lookbacks, n_expert_prints_dropped=n_drop)
 
 
 # ------------------------------------------------------------------ simulation
@@ -102,7 +108,8 @@ def load_context(con, lookbacks):
 
 def run_pooldef(args):
     """Simulate every (Y, W, K, M, D, band) for one pool definition on the given splits."""
-    pkey, splits, ys, ws, ks, ms, ds, bands = args
+    pkey, splits, ys, ws, ks, ms, ds, bands = args[:8]
+    slip = args[8] if len(args) > 8 else C.EXTRA_SLIPPAGE
     X, score, scope, N = pkey
     test = G["test"]
     res = {}
@@ -134,7 +141,8 @@ def run_pooldef(args):
                         if p is None:
                             continue
                         payout = row.payout0 if side == 0 else row.payout1
-                        pnl = bet_pnl(p, payout, fee_rate_at(tau, lg, C.FEE_SCHEDULE), C.STAKE, C.EXTRA_SLIPPAGE)
+                        fee = market_fee_rate(row.fees_enabled, row.fee_rate, tau, lg, C.FEE_SCHEDULE)
+                        pnl = bet_pnl(p, payout, fee, C.STAKE, slip)
                         for band in bands:
                             if band is not None and not (band[0] <= p <= band[1]):
                                 continue
@@ -213,6 +221,8 @@ def all_keys(lookbacks):
 
 
 def cmd_grid(a):
+    if HOLDOUT_FILE.exists():
+        raise SystemExit("Holdout already run - the grid is frozen (no re-searching after seeing holdout).")
     con = connect()
     t0 = time.time()
     G.update(load_context(con, a.lookbacks))
@@ -236,6 +246,7 @@ def cmd_grid(a):
     C.OUT_DIR.mkdir(parents=True, exist_ok=True)
     df.to_csv(C.OUT_DIR / "grid_train_valid.csv", index=False)
     meta = dict(n_combos=len(keys), bt_start=G["bt_start"], t1=G["t1"], t2=G["t2"], lookbacks=a.lookbacks,
+                n_expert_prints_dropped=G["n_expert_prints_dropped"],
                 n_markets=len(test), split_counts=test.split.value_counts().to_dict(), runtime_s=time.time() - t0)
     with open(GRID_FILE, "wb") as f:
         pickle.dump(dict(picks=picks, meta=meta, test=test[["condition_id", "league", "game_start", "split"]]), f)
@@ -258,6 +269,11 @@ def neighbors(k, lookbacks):
     return out
 
 
+def sig_of(p, test):
+    p = p[test.split.values[p["mi"]] == "train"]
+    return hash((p["mi"].tobytes(), p["side"].tobytes(), p["tau"].tobytes()))
+
+
 def cmd_select(a):
     if HOLDOUT_FILE.exists():
         raise SystemExit("Holdout already run - selection is frozen (no tuning after seeing holdout).")
@@ -274,17 +290,22 @@ def cmd_select(a):
     for k, s in tr.items():
         if s["picks"] < C.MIN_PICKS_TRAIN:
             continue
-        nb = [tr[n]["roi"] for n in neighbors(k, lookbacks) if n in tr and tr[n]["picks"] >= C.MIN_PICKS_VALID]
+        own_sig = sig_of(picks[k], test)
+        nb, sigs = [], {own_sig}
+        for n in neighbors(k, lookbacks):
+            if n in tr and tr[n]["picks"] >= C.MIN_PICKS_VALID:
+                sg = sig_of(picks[n], test)
+                if sg not in sigs:          # a neighbour making identical bets is not independent support
+                    sigs.add(sg)
+                    nb.append(tr[n]["roi"])
         if len(nb) < 2:
             continue   # isolated: can't tell a stable region from a spike
-        cands.append((float(np.median([s["roi"]] + nb)), k, s, len(nb), float(np.min(nb))))
+        cands.append((float(np.mean([s["roi"]] + nb)), k, s, len(nb), float(np.min(nb))))
     cands.sort(key=lambda x: -x[0])
     # collapse settings that make exactly the same train bets (e.g. a price band that never binds)
     short, seen = [], set()
     for c in cands:
-        p = picks[c[1]]
-        p = p[test.split.values[p["mi"]] == "train"]
-        sig = hash((p["mi"].tobytes(), p["side"].tobytes(), p["tau"].tobytes()))
+        sig = sig_of(picks[c[1]], test)
         if sig in seen:
             continue
         seen.add(sig)
@@ -306,7 +327,9 @@ def cmd_select(a):
     choice = dict(chosen=best, shortlist=rows, n_combos_tested=meta["n_combos"], lookbacks=lookbacks,
                   n_eligible_train=sum(1 for c in tr.values() if c["picks"] >= C.MIN_PICKS_TRAIN),
                   n_stable_candidates=len(cands), chosen_at=int(time.time()),
-                  rule="shortlist top %d by median train ROI of combo+neighbours; choose highest validation ROI "
+                  split_ids={sp: sorted(test.condition_id[test.split == sp]) for sp in ("train", "valid", "holdout")},
+                  rule="shortlist top %d by MEAN train ROI of combo + >=2 neighbours that make different bets; "
+                       "choose highest validation ROI "
                        "with >= %d validation picks" % (C.SHORTLIST_SIZE, C.MIN_PICKS_VALID))
     with open(CHOICE_FILE, "w") as f:
         json.dump(choice, f, indent=1, default=str)
@@ -320,7 +343,7 @@ def baselines_for(picks_final, test):
         row = test.iloc[r["mi"]]
         agg = G["agg"][row.condition_id]
         pr = [price_at(agg[s], r["tau"], C.MAX_PRICE_AGE_SEC) for s in (0, 1)]
-        fee = fee_rate_at(r["tau"], row.league, C.FEE_SCHEDULE)
+        fee = market_fee_rate(row.fees_enabled, row.fee_rate, r["tau"], row.league, C.FEE_SCHEDULE)
         pays = (row.payout0, row.payout1)
         res = [None if pr[s] is None else bet_pnl(pr[s], pays[s], fee, C.STAKE, C.EXTRA_SLIPPAGE) for s in (0, 1)]
         if pr[0] is not None and pr[1] is not None:
@@ -335,6 +358,7 @@ def summarize(p, test, split):
     s = stats(p, test, split)
     sub = p[test.split.values[p["mi"]] == split] if len(p) else p
     s["ci"] = boot_ci(sub) if len(sub) else None
+    s["n_days"] = int(len(np.unique(sub["tau"] // 86400))) if len(sub) else 0
     s["by_league"] = {lg: stats(sub[test.league.values[sub["mi"]] == lg], test) for lg in sorted(set(test.league))}
     return s
 
@@ -350,12 +374,20 @@ def cmd_holdout(a):
     con = connect()
     G.update(load_context(con, lookbacks))
     test = G["test"]
+    for sp, ids in choice["split_ids"].items():   # same markets, same split as when the choice was made
+        if sorted(test.condition_id[test.split == sp]) != ids:
+            raise SystemExit(f"{sp} market set differs from the grid run (database changed?). Refusing to run.")
     splits = ("train", "valid", "holdout")
     final = run_pooldef(((X, score, scope, N), splits, (y,), (w,), (kk,), (m,), (dmin,), (band,)))
     p = final.get((X, score, scope, N, y, w, kk, m, dmin, band), np.array([], dtype=PICK_DTYPE))
     top1 = run_pooldef(((X, score, scope, 1), splits, (y,), (w,), (1,), (99,), (dmin,), (band,)))
     p1 = top1.get((X, score, scope, 1, y, w, 1, 99, dmin, band), np.array([], dtype=PICK_DTYPE))
     fav, rnd = baselines_for(p, test)
+    slippage = {}
+    for slip in (0.01, 0.02):     # price-impact sensitivity: pay 1c / 2c more than the observed taker price
+        r = run_pooldef(((X, score, scope, N), splits, (y,), (w,), (kk,), (m,), (dmin,), (band,), slip))
+        ps = r.get((X, score, scope, N, y, w, kk, m, dmin, band), np.array([], dtype=PICK_DTYPE))
+        slippage[str(slip)] = {sp: summarize(ps, test, sp) for sp in splits}
     # ROI vs K (other settings fixed) on every split, for the report chart
     vk = run_pooldef(((X, score, scope, N), splits, (y,), (w,), C.K_VALUES, (m,), (dmin,), (band,)))
     roi_vs_k = {}
@@ -368,7 +400,8 @@ def cmd_holdout(a):
                final={sp: summarize(p, test, sp) for sp in splits},
                baselines={name: {sp: summarize(bp, test, sp) for sp in splits}
                           for name, bp in (("favourite", fav), ("random_side", rnd), ("top1_expert", p1))},
-               roi_vs_k=roi_vs_k,
+               roi_vs_k=roi_vs_k, slippage=slippage,
+               n_expert_prints_dropped=G["n_expert_prints_dropped"],
                holdout_curves={name: [(int(r["tau"]), float(r["pnl"])) for r in np.sort(bp, order="tau")
                                       if test.split.iloc[r["mi"]] == "holdout"]
                                for name, bp in (("final", p), ("favourite", fav), ("random_side", rnd),

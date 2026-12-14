@@ -44,3 +44,14 @@ Newest last. Each entry: date — decision — reason.
 - **Backtest period** (6-month warm-up from the first full month, Jul 2025) = Jan 2026 → Dec 2026, ~9,250 markets. College basketball is ~55% of them. Off-season months (May–Aug) have few games, so the 60/20/20 split by *market count* gives roughly: train Jan → early Oct 2026, validation → late Nov, holdout = last ~3–4 weeks. The holdout is therefore one slice of one season, which limits what it can prove; per-league results are shown for that reason.
 - **Smoke test** on a pilot snapshot with a 1-month lookback (`PMC_DB`/`PMC_OUT` env vars redirect the DB and outputs, so a test can never use up the real holdout lock). Whole pipeline ran (grid 35k combos in 38s). Its numbers are meaningless and are not reported.
 - **Shortlist de-duplication**: settings that produce exactly the same train bets (e.g. a price band that never binds, M=1 vs M=2 when no one opposes) are collapsed to one, so the shortlist holds 10 *different* strategies. This changes nothing about which bets any combo makes.
+
+## 2026-12-14 — changes from the independent audit (made BEFORE the real grid run; see AUDIT.md)
+
+- **Holdout contamination disclosed.** The smoke test's "holdout" (Nov 29–Dec 14, 1-month lookback) overlaps the real holdout. I looked at those numbers. No rule was changed because of them; the changes below come from the audit. Paper tracking from Dec 15 is the clean test.
+- **Fees: use each market's own Gamma `feeSchedule`/`feesEnabled`** (historical per market, e.g. CBB Feb–Mar 2026 = 1.75%, some fall-2026 markets fee-free). The dated table is now only a fallback. — It matched the data better than my reading of the changelog.
+- **Experts' own fills removed from entry prices** (match on market, second, outcome, side, price, size against every candidate expert's fills). — The user's hard rule. The audit measured the old bias as ~0, but the rule should hold by construction.
+- **"Opened" = when the wallet opened its current net side**, not when it became "meaningful". — Avoids an old position looking fresh at a month start (audit #10), and matches the user's wording "opened within W".
+- **Stability rule tightened**: only neighbours making *different* bets count, need ≥ 2, score = mean (was median). — Identical-bet neighbours aren't independent support (audit #7).
+- **Frozen splits**: `select` stores the market ids per split; `holdout` refuses if they changed; `grid`/`select` refuse after holdout. — Audit #2/#9.
+- **Price-impact sensitivity**: the final choice is also reported paying +1¢ and +2¢ per share. — Audit #3: the median trade setting our price is ~$10.
+- **Tracker re-pulls games after close** if they were pulled while live. — Audit #6.

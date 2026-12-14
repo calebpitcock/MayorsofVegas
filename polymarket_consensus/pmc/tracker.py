@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from . import api
 from . import config as C
 from .backtest import CHOICE_FILE, HOLDOUT_FILE
-from .core import bet_pnl, fee_rate_at, first_fire, side0_delta, sweep_market
+from .core import bet_pnl, first_fire, market_fee_rate, side0_delta, sweep_market
 from .db import connect
 from .experts import build_pools, build_wallet_market, months_between
 from .fetch import pull_markets_trades, scan_events
@@ -61,6 +61,11 @@ def refresh(con, now):
     closed = con.execute("""SELECT condition_id, token0, token1 FROM markets WHERE closed=1 AND payout0 IS NOT NULL
         AND closed_time >= ?""", (now - 40 * 86400,)).fetchall()
     pull_markets_trades(con, closed, quiet=True)                    # cached once pulled
+    # games we pulled while live are missing their in-game / final trades: re-pull them once after close
+    stale = con.execute("""SELECT m.condition_id, m.token0, m.token1 FROM markets m JOIN pull_state p
+        ON p.condition_id=m.condition_id AND p.kind='all'
+        WHERE m.closed=1 AND m.payout0 IS NOT NULL AND p.pulled_at < m.closed_time""").fetchall()
+    pull_markets_trades(con, stale, force=True, quiet=True)
     upcoming = con.execute("""SELECT condition_id, token0, token1 FROM markets WHERE closed=0
         AND game_start > ? AND game_start < ?""", (now, now + 4 * 86400)).fetchall()
     pull_markets_trades(con, upcoming, force=True, quiet=True)      # live: re-pull every run
@@ -97,8 +102,8 @@ def cmd_run(a):
     for cid, tok0, tok1 in upcoming:
         if con.execute("SELECT 1 FROM paper_picks WHERE condition_id=?", (cid,)).fetchone():
             continue
-        lg, start, q, outs = con.execute("SELECT league, game_start, question, outcomes FROM markets WHERE condition_id=?",
-                                         (cid,)).fetchone()
+        lg, start, q, outs, fen, frate = con.execute("""SELECT league, game_start, question, outcomes, fees_enabled,
+            fee_rate FROM markets WHERE condition_id=?""", (cid,)).fetchone()
         sc = "all" if scope == "all" else lg
         pools = {mo: {w_ for (w_,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=?
                  AND score=? AND scope=? AND rank<=?""", (mo, X, score, sc, N))} for mo in months}
@@ -136,7 +141,7 @@ def cmd_run(a):
         outcome = json.loads(outs or "[]")
         con.execute("INSERT INTO paper_picks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (cid, lg, q, outcome[side] if len(outcome) > side else str(side), side, start, t_sig, now,
-                     t_entry, price, src, fee_rate_at(now, lg, C.FEE_SCHEDULE), ag, op, json.dumps(exp_ag),
+                     t_entry, price, src, market_fee_rate(fen, frate, now, lg, C.FEE_SCHEDULE), ag, op, json.dumps(exp_ag),
                      json.dumps(exp_op), status, None, None, None))
         con.commit()
         print(f"PICK {status}: {q} -> {outcome[side] if outcome else side} @ {price} ({ag} agree, {op} oppose)")

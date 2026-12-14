@@ -77,6 +77,8 @@ def test_grid_never_simulates_holdout_and_ignores_post_start_trades(tmp_path, mo
         trade(con, cid, "b", 0, "BUY", 0.5, 100, st - 3600)
         trade(con, cid, "c", 0, "BUY", 0.5, 100, st + 60)
         con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, 0, "BUY", 0.55, 10, st - 3000))
+        # expert b's own taker fill at a better price, at the signal second: must never be our price
+        con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, 0, "BUY", 0.5, 100, st - 3600))
         con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, 0, "BUY", 0.95, 10, st + 30))
     # warm-up market in January so the backtest starts in February
     add_market(con, "jan", ts("2026-01-01T00:00:00"), ts("2026-01-01T03:00:00"), 1.0)
@@ -89,6 +91,6 @@ def test_grid_never_simulates_holdout_and_ignores_post_start_trades(tmp_path, mo
     p = res[(1, "pnl", "all", 50, 1.0, None, 2, 0, 15, None)]
     assert len(p) > 0
     assert set(test.split.values[p["mi"]]) <= {"train", "valid"}          # holdout untouched
-    assert np.all(p["price"] == 0.55)                                       # never the post-start 0.95
+    assert np.all(p["price"] == 0.55)          # never the post-start 0.95, never expert b's own 0.50 fill
     assert np.all(p["t_fire"] == test.game_start.values[p["mi"]] - 3600)   # fired on b's trade
     assert (1, "pnl", "all", 50, 1.0, None, 3, 0, 15, None) not in res     # c's post-start trade ignored

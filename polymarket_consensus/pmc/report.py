@@ -24,10 +24,11 @@ def pct(x, nd=1):
     return "–" if x is None or x != x else f"{100 * x:.{nd}f}%"
 
 
-def ci_txt(ci):
+def ci_txt(ci, n_days=None):
     if not ci or ci[0] != ci[0]:
         return "–", False
-    return f"{pct(ci[0])} to {pct(ci[1])}", ci[0] <= 0 <= ci[1]
+    days = f" ({n_days} days)" if n_days else ""
+    return f"{pct(ci[0])} to {pct(ci[1])}{days}", ci[0] <= 0 <= ci[1]
 
 
 def esc(s):
@@ -116,7 +117,7 @@ def line_chart(series, x_label, y_label, fmt_x, fmt_y, width=760, height=320, ze
 def stat_cells(s, ci=None):
     if not s or not s.get("picks"):
         return "<td>0</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td>"
-    ct, zero = ci_txt(ci)
+    ct, zero = ci_txt(ci, s.get("n_days"))
     flag = " <span class='flag' title='Interval includes 0: could be luck'>⚠ includes 0</span>" if zero else ""
     return (f"<td>{s['picks']}</td><td>{pct(s['win_rate'])}</td><td>{pct(s['avg_price'])}</td>"
             f"<td><b>{pct(s['roi'])}</b></td><td>{ct}{flag}</td><td>{money(s['max_dd'])}</td>"
@@ -224,7 +225,8 @@ holdout.</p><p class='muted'>Rule: {esc(choice['rule'])}.</p>""")
             p = r["params"]
             chosen = r["key"] == choice["chosen"]["key"]
             mark = "★" if chosen else str(i)
-            for j, (lab, s, ci) in enumerate((("train", r["train"], r["train_ci"]), ("valid", r["valid"], r["valid_ci"]))):
+            for j, (lab, s, ci) in enumerate((("train", r["train"], r["train_ci"]),
+                                              ("valid (used for selection)", r["valid"], r["valid_ci"]))):
                 lead = (f"<td rowspan='2'>{mark}</td><td rowspan='2'>{p['K']}</td><td rowspan='2'>{p['M']}</td>"
                         f"<td rowspan='2'>{esc(pool_txt(p))}</td><td rowspan='2'>{p['Y']}</td><td rowspan='2'>{p['W']}</td>"
                         f"<td rowspan='2'>{p['D']}</td><td rowspan='2'>{esc(p['band'])}</td>") if j == 0 else ""
@@ -240,10 +242,23 @@ the same side with positions ≥ <b>{p['Y']}×</b> their usual bet, opened withi
 and at most <b>{p['M']}</b> experts are on the other side. Enter <b>{p['D']}</b> minute(s) later at the market price,
 paying the fee. Price band: {esc(p['band'])}.</p>""")
         A("<table><tr><th>Period</th>" + HEAD + "</tr>")
+        lab = {"train": "train (searched)", "valid": "validation (used for selection)",
+               "holdout": "holdout (run once)"}
         for sp in ("train", "valid", "holdout"):
             s = hold["final"][sp]
-            A(f"<tr class='{'chosen' if sp == 'holdout' else ''}'><td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
-        A("</table></section>")
+            A(f"<tr class='{'chosen' if sp == 'holdout' else ''}'><td>{lab[sp]}</td>{stat_cells(s, s.get('ci'))}</tr>")
+        A("</table><p class='muted'>Train and validation numbers are flattered by the search (the best of many "
+          "settings was picked). Only the holdout row, and later the paper-tracking results, are fair estimates.</p>")
+        if hold.get("slippage"):
+            A("<h3>What if our $100 moves the price?</h3><p>Most trades that set our price are small (median "
+              "about $10), so a real $100 bet would often fill a bit worse. Same picks, paying 1¢ or 2¢ more per "
+              "share:</p><table><tr><th>Extra cost</th><th>Period</th>" + HEAD + "</tr>")
+            for slip, d_ in hold["slippage"].items():
+                for sp in ("valid", "holdout"):
+                    s = d_[sp]
+                    A(f"<tr><td>+{float(slip) * 100:.0f}¢</td><td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
+            A("</table>")
+        A("</section>")
 
         # ---- baselines
         A("<section><h2>Compared with simple strategies</h2><p>On the same games and the same entry times as the "
@@ -298,9 +313,12 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
     A(f"""<section><h2>Key assumptions</h2><ul>
 <li>Experts are re-picked every month using only games that had already finished. No hindsight.</li>
 <li>Entry price = the last price someone actually paid to buy our side, at or before our entry time (≤6h old),
-never the experts' own fills. Taker fees by date: 0 before Feb 2026, 3% from Mar 30 (Feb 18 for college basketball),
-5% from Jul 10, 2026 (fee = rate × p × (1−p) per share).</li>
-<li>Flat $100 per pick. Our own bet's price impact is ignored, which may flatter thin college games.</li>
+never the experts' own fills. Taker fee = each market's own published rate (0–5%) × p × (1−p) per share.</li>
+<li>Flat $100 per pick. Our own bet's price impact is not modelled (see the +1¢/+2¢ sensitivity above).
+Fills by any candidate expert are removed before setting our price ({hold.get('n_expert_prints_dropped', 0) if hold else 0:,} trades dropped).</li>
+<li><b>Caveat:</b> before the real run, a pipeline smoke test (different settings) was run on data that overlaps
+the holdout weeks, so the holdout isn't perfectly untouched. No rule was changed because of those numbers (see AUDIT.md).
+The cleanest test is paper tracking from Dec 15, 2026.</li>
 <li>Only game-winner markets in NBA, college basketball, NFL and college football. Full details in DECISIONS.md.</li></ul></section>""")
     A("<section><h2>Independent audit</h2>" + (f"<pre class='audit'>{esc(audit)}</pre>" if audit else
       "<p class='muted'>Audit not yet included.</p>") + "</section>")

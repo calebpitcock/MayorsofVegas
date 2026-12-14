@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from pmc.core import (NetPosition, aggressor_series, bet_pnl, counts_at, eligible_for_ranking,
-                      fee_rate_at, fire_table, first_fire, pool_month_for, price_at,
+                      fee_rate_at, fire_table, market_fee_rate, first_fire, pool_month_for, price_at,
                       ranking_window, side0_delta, sweep_market)
 from pmc.timeutil import add_months, month_start
 
@@ -176,3 +176,34 @@ def test_bet_pnl():
     assert bet_pnl(0.5, 0.0, 0.05) == pytest.approx(-100.0)
     # fee makes a win smaller: cost/share = 0.5 + 0.05*0.25
     assert bet_pnl(0.5, 1.0, 0.05) == pytest.approx(100 / 0.5125 - 100)
+
+
+def test_open_time_survives_month_start_even_if_unranked_before():
+    # 'a' opens Nov 25 while UNRANKED (no median bet in Nov), becomes ranked + pooled Dec 1.
+    # For a Dec 1 20:00 game with W=24h, a's position is weeks old and must not count.
+    start = ts("2026-12-01T20:00:00")
+    pools = {NOV: {"b"}, DEC: {"a", "b"}}
+    med = {NOV: {"b": 10}, DEC: {"a": 10, "b": 10}}
+    evs = [(ts("2026-11-25"), "a", 100, 0.5), (start - 3600, "b", 100, 0.5)]
+    s = sweep_market(evs, start, pools, med, (1.0,), boundaries=[DEC])[1.0]
+    assert first_fire(s, start, 24 * 3600, 2, 0) is None
+    assert first_fire(s, start, None, 2, 0) == (start - 3600, 0, 2, 0)
+
+
+def test_open_time_resets_on_flip_and_close():
+    p = NetPosition()
+    p.apply(10, 0.5, 100)
+    p.apply(5, 0.5, 200)          # adding keeps the original open time
+    assert p.opened_at == 100
+    p.apply(-30, 0.5, 300)        # flip -> new side opened at 300
+    assert p.side == 1 and p.opened_at == 300
+    p.apply(15, 0.5, 400)         # flat
+    assert p.side is None and p.opened_at is None
+
+
+def test_market_fee_rate_prefers_market_schedule():
+    from pmc.config import FEE_SCHEDULE
+    t = ts("2026-12-01")
+    assert market_fee_rate(0, None, t, "nba", FEE_SCHEDULE) == 0.0         # market had fees off
+    assert market_fee_rate(1, 0.0175, t, "cbb", FEE_SCHEDULE) == 0.0175
+    assert market_fee_rate(None, None, t, "nba", FEE_SCHEDULE) == 0.05      # unknown -> dated fallback
