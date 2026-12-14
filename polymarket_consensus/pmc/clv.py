@@ -1,0 +1,106 @@
+"""Test 2 (2026-12-14): rank wallets by closing-line value (CLV) instead of profit, and check whether it lasts.
+
+CLV of a wallet on a game = its pre-game trades marked at the game's closing (last pre-game) price:
+  in0_sh * close0 - in0_usd + in1_sh * (1 - close0) - in1_usd     (side-0 / side-1 equivalent entries)
+Positive = they bought cheaper than where the market ended up before kickoff. CLV is known at game start,
+so a month's ranking uses games that STARTED before that month (and settled before it, like the profit ranking).
+"""
+import sqlite3
+import time
+
+import numpy as np
+import pandas as pd
+
+from . import config as C
+from .db import connect
+from .timeutil import add_months, iso, month_start
+
+PRE_SQL = """
+DROP TABLE IF EXISTS wallet_market_pre;
+CREATE TABLE wallet_market_pre AS
+SELECT t.wallet, t.condition_id, COUNT(*) AS n_trades,
+       SUM(CASE WHEN (t.side='BUY' AND t.outcome_index=0) OR (t.side='SELL' AND t.outcome_index=1)
+                THEN t.size ELSE 0 END) AS in0_sh,
+       SUM(CASE WHEN t.side='BUY' AND t.outcome_index=0 THEN t.price*t.size
+                WHEN t.side='SELL' AND t.outcome_index=1 THEN (1-t.price)*t.size ELSE 0 END) AS in0_usd,
+       SUM(CASE WHEN (t.side='BUY' AND t.outcome_index=1) OR (t.side='SELL' AND t.outcome_index=0)
+                THEN t.size ELSE 0 END) AS in1_sh,
+       SUM(CASE WHEN t.side='BUY' AND t.outcome_index=1 THEN t.price*t.size
+                WHEN t.side='SELL' AND t.outcome_index=0 THEN (1-t.price)*t.size ELSE 0 END) AS in1_usd,
+       MAX(CASE WHEN t.side='BUY' AND t.outcome_index=0 THEN 1 ELSE 0 END) AS bought0,
+       MAX(CASE WHEN t.side='BUY' AND t.outcome_index=1 THEN 1 ELSE 0 END) AS bought1
+FROM trades t JOIN markets m ON m.condition_id = t.condition_id
+WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL AND t.ts < m.game_start AND {ok}
+GROUP BY t.wallet, t.condition_id;
+"""
+
+
+def closing_prices(con):
+    """Side-0 closing price per market: median side-0-implied price of the last 5 aggressor trades before start."""
+    mk = con.execute(f"""SELECT m.condition_id, m.game_start FROM markets m WHERE m.payout0 IS NOT NULL
+        AND m.game_start IS NOT NULL AND {C.LINE_OK_SQL}""").fetchall()
+    out = {}
+    for cid, start in mk:
+        rows = con.execute("""SELECT outcome_index, side, price FROM taker_trades WHERE condition_id=? AND ts<?
+            ORDER BY ts DESC LIMIT 5""", (cid, start)).fetchall()
+        if rows:
+            out[cid] = float(np.median([(p if oi == 0 else 1 - p) if sd == "BUY" else (1 - p if oi == 0 else p)
+                                        for oi, sd, p in rows]))
+    return out
+
+
+def cmd_clv(a):
+    con = connect()
+    t0 = time.time()
+    have = con.execute("SELECT 1 FROM sqlite_master WHERE name='wallet_market_pre'").fetchone()
+    if not have:
+        print("building pre-game wallet x market table ...", flush=True)
+        con.executescript(PRE_SQL.replace("{ok}", C.LINE_OK_SQL))
+        con.commit()
+        print(f"  done in {time.time() - t0:.0f}s", flush=True)
+    close = closing_prices(con)
+    print(f"closing prices for {len(close)} markets ({time.time() - t0:.0f}s)", flush=True)
+    mk = pd.read_sql("""SELECT condition_id, market_type, game_start, closed_time FROM markets
+        WHERE payout0 IS NOT NULL AND game_start IS NOT NULL""", con)
+    mk["c0"] = mk.condition_id.map(close)
+    pre = pd.read_sql("SELECT * FROM wallet_market_pre", con).merge(mk, on="condition_id")
+    pre = pre[pre.c0.notna()]
+    pre["clv"] = pre.in0_sh * pre.c0 - pre.in0_usd + pre.in1_sh * (1 - pre.c0) - pre.in1_usd
+    pre["stake"] = pre.in0_usd + pre.in1_usd
+    pre["both"] = pre.bought0 * pre.bought1
+    # actual results (same table and metric as the profit-ranked check)
+    wm = pd.read_sql("""SELECT wallet, condition_id, market_type, closed_time, buy_usd, sell_usd, buy0, sell0, buy1,
+        sell1, payout0, payout1 FROM wallet_market""", con)
+    wm["pnl"] = wm.sell_usd - wm.buy_usd + (wm.buy0 - wm.sell0) * wm.payout0 + (wm.buy1 - wm.sell1) * wm.payout1
+    wm["month"] = [month_start(int(t)) for t in wm.closed_time]
+    pre["month_c"] = [month_start(int(t)) for t in pre.closed_time]
+    months = [add_months(1764547200, i) for i in range(12)]          # Dec 2025 .. Nov 2026
+    report = {}
+    for mt in C.MARKET_TYPES:
+        P, W = pre[pre.market_type == mt], wm[wm.market_type == mt]
+        rows = []
+        for m in months:
+            lo = add_months(m, -3)
+            win = P[(P.game_start >= lo) & (P.game_start < m) & (P.closed_time < m)]
+            g = win.groupby("wallet").agg(n=("clv", "size"), clv=("clv", "sum"), stake=("stake", "sum"),
+                                          both=("both", "mean"), trades=("n_trades", "sum"))
+            g = g[(g.n >= C.MIN_RESOLVED_MARKETS) & (g.stake > 0) & (g.both < C.BOT_BOTH_SIDES_RATE)
+                  & (g.trades / g.n < C.BOT_TRADES_PER_MARKET) & (g.trades < C.BOT_TOTAL_TRADES)]
+            g["rate"] = g.clv / g.stake
+            top = set(g.sort_values("rate", ascending=False).head(200).index)
+            nxt = W[(W.month == m) & W.wallet.isin(top)]
+            nclv = P[(P.month_c == m) & P.wallet.isin(top)]
+            rows.append(dict(month=iso(m)[:7], ranked=len(g), top=len(top), bets=len(nxt),
+                             pnl=float(nxt.pnl.sum()), staked=float(nxt.buy_usd.sum()),
+                             next_clv=float(nclv.clv.sum() / nclv.stake.sum()) if nclv.stake.sum() else None,
+                             past_clv=float(g.loc[list(top), "rate"].mean()) if top else None))
+        df = pd.DataFrame(rows)
+        df["roi"] = df.pnl / df.staked.replace(0, np.nan)
+        tot = df.pnl.sum() / df.staked.sum() if df.staked.sum() else float("nan")
+        report[mt] = dict(months=rows, overall_roi=float(tot), months_positive=int((df.roi > 0).sum()),
+                          n_months=int(df.roi.notna().sum()))
+        print(f"\n{mt}: top 200 by price quality (CLV, last 3 months), their own results the next month")
+        print(df[["month", "ranked", "bets", "roi", "past_clv", "next_clv"]].round(3).to_string(index=False))
+        print(f"  overall: ROI {tot:+.3f}; months positive {report[mt]['months_positive']} of {report[mt]['n_months']}")
+    import json
+    json.dump(report, open(C.OUT_DIR / "clv_persistence.json", "w"), indent=1, default=str)

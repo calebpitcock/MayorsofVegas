@@ -184,3 +184,23 @@ Newest last. Each entry: date — decision — reason.
   over/under **−0.2%** (5 of 11). Partial Dec 2026 left out.
 - Reading: past "top" status barely carries over for spreads/totals (close to a coin flip), a little for game
   winner. Copying adds cost (later, worse prices), so the backtest results are what you'd expect. No rule changed.
+
+## 2026-12-14 — three new tests (user request), pass/fail bars set BEFORE any result
+
+Caveat up front: the last ~20% of games (each bet type's holdout) were already seen for one rule per type. These
+tests are new, mechanical procedures fixed below before running; the paper tracker (games nobody has seen) stays
+the final judge.
+
+1. **Monthly re-pick** (does the best combination change, and can you catch it in time?). At the start of each month,
+   among the ~140k combinations of the original search, take the one with the highest ROI over the previous 3 months
+   (min 30 picks, only games already settled before the month started) and bet it for that month. Score every month
+   chained together. Secondary (reported, not used to decide): 6-month window. One pick per game per bet type.
+   **Pass:** ≥ 100 picks, ROI > 0 and the 95% range (day-clustered bootstrap) above zero.
+2. **"Sharps" by price, not profit (closing-line value).** For each wallet: how much better their pre-game entry price
+   was than the last pre-game price (cents per $ staked, net position per game, ≥ 20 games in the window, same bot
+   filter). Each month, top 200 by this score over the previous 3 months (games started before the month).
+   **Gate:** their own results the next month must beat the profit-ranked top 200 (game winner +4.0%, spreads −1.3%,
+   over/under −0.2%) and be positive in ≥ 7 of 11 months. Only if a bet type passes the gate, build picks from them
+   (same agreement rules), and judge those picks with test 1's bar.
+3. **Cost of following late.** For each chosen rule (and a broad K=2, M=0, top-200 signal for more data): average
+   price at the signal vs. our entry price after 1, 5, 15, 30, 60 min, and ROI by delay. Measurement only, no pass/fail.
