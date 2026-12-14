@@ -178,3 +178,34 @@ def test_tracker_skipped_line_does_not_lock_the_game(tmp_path, monkeypatch):
     assert [(r["condition_id"], r["status"]) for r in new] == [("x", "skipped_price_band"), ("y", "open")]
     _, new2, _, _ = T.run(log_picks=True)
     assert new2 == []
+
+
+def test_db_liquidity_ignores_trades_at_or_after_start(tmp_path):
+    con = connect(tmp_path / "h.sqlite")
+    st = ts("2026-10-01T20:00:00")
+    add_market(con, "l", st, st + 3 * 3600, 1.0, mtype="totals")
+    liquid(con, "l", st - 60, usd=1500)
+    liquid(con, "l", st, usd=10_000)                 # at the start second: in-game
+    con.commit()
+    build_line_liquidity(con)
+    assert con.execute("SELECT prestart_usd, t_liq, ok FROM line_liquidity").fetchone() == (1500.0, None, 0)
+
+
+def test_early_over_is_not_dropped_when_the_game_closed_normally(tmp_path):
+    con = connect(tmp_path / "o.sqlite")
+    st = ts("2026-10-01T20:00:00")
+    add_market(con, "ml", st, st + 3 * 3600, 1.0, event="g")                   # game result 3 h after start
+    add_market(con, "over", st, st + 1800, 1.0, mtype="totals", event="g")     # low total hit after 30 min
+    liquid(con, "over", st - 3600)
+    con.commit()
+    build_line_liquidity(con)
+    assert con.execute("SELECT ok FROM line_liquidity WHERE condition_id='over'").fetchone()[0] == 1
+
+
+def test_stricter_price_check_needs_a_trade_after_the_signal(tmp_path):
+    # the only fresh price is 5 min BEFORE the signal: default accepts it, the stricter check skips the pick
+    spread_db(tmp_path / "p.sqlite", [dict(name="x", fire=3600, liq=9000, prices=[(3900, 0.5)])])
+    assert len(run()) == 10
+    res = B.run_pooldef(((1, "pnl", "all", 50), ("train", "valid", "holdout"), (1.0,), (None,), (2,), (0,), (1,),
+                         (None,), 0.0, True))
+    assert not res

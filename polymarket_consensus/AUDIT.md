@@ -97,3 +97,21 @@ the download finished, BEFORE any spread/total backtest result existed.
 8. Lines with no line value. -> Excluded (15 lines).
 9. Spread labels: Gamma's line sign is flipped on older markets. -> Labels now use the question text. Test added.
 10. Tracker checks hourly; backtest enters 1-60 min after a signal. -> NOTED (DECISIONS.md, README).
+
+RE-AUDIT OF THE FIXES (2026-12-14, a new reviewer that did not write the code; barred from reading any results)
+BOTTOM LINE: no look-ahead leak. Liquidity time uses only pre-game trades; gating, rankings ('any' included),
+one-pick-per-game and wallet coverage checked OK. 37 tests pass.
+
+1. MEDIUM: the entry price can be the last trade from just BEFORE the signal (up to 15 min for lines, 6 h for game
+   winner), i.e. before the experts' buying moved the price. Optimistic, not hindsight.
+   -> CHECKED, not re-tuned (the spreads and game-winner holdouts had already been used). `backtest price_check`
+      re-runs each locked rule requiring a trade after the signal; shown in each report. No verdict changed.
+2. LOW-MEDIUM: the "closed < 1 h after start" check used the line's own close, and Overs can resolve early.
+   -> FIXED: uses the game-winner market's result time. 0 of 48,202 lines changed status. The 26 game-winner markets
+      with wrong start times stay in the locked game-winner backtest (disclosed).
+3. MEDIUM: tracker and backtest entries differ (best ask at an hourly run vs last trade <= 15 min old; the tracker can
+   enter well after the signal). -> DISCLOSED: live results measure "hourly checks at the best ask".
+4. LOW: thin-line prices can come from a few dollars of trading; no depth check. -> DISCLOSED (1c/2c sensitivity shown).
+5. LOW: downloads were chosen by final volume (1 exception in 1,500 lines checked); 33 spread and 33 total lines
+   (warm-up period, the last day, or no start time) have no trades downloaded. -> DISCLOSED.
+Test gaps noted (no test that the price comes after the signal, DB-level liquidity cut-off, t_liq in a new month).

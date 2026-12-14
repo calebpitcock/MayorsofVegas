@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS markets (
 );
 CREATE INDEX IF NOT EXISTS ix_m_start ON markets(game_start);
 CREATE INDEX IF NOT EXISTS ix_m_closed ON markets(closed_time);
+CREATE INDEX IF NOT EXISTS ix_m_event ON markets(event_id);
 
 -- every fill row: taker rows AND maker rows (taker_only=false)
 CREATE TABLE IF NOT EXISTS trades (

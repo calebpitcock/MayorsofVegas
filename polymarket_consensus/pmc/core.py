@@ -200,11 +200,12 @@ def aggressor_series(taker_rows):
     return out
 
 
-def price_at(series_side, tau, max_age):
-    """Last aggressor price for a side at or before tau, if not older than max_age."""
+def price_at(series_side, tau, max_age, not_before=None):
+    """Last aggressor price for a side at or before tau, if not older than max_age.
+    not_before: also require the trade to be at or after this time (e.g. the signal: stricter check)."""
     ts, ps = series_side
     j = bisect_right(ts, tau) - 1
-    if j < 0 or tau - ts[j] > max_age:
+    if j < 0 or tau - ts[j] > max_age or (not_before is not None and ts[j] < not_before):
         return None
     return ps[j]
 

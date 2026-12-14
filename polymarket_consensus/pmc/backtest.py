@@ -30,7 +30,8 @@ def paths(mtype="moneyline"):
     """Output files per bet type. Game winner (moneyline) keeps the original names."""
     sfx = "" if mtype == "moneyline" else f"_{mtype}"
     return dict(grid=C.OUT_DIR / f"grid{sfx}.pkl", choice=C.OUT_DIR / f"final_choice{sfx}.json",
-                holdout=C.OUT_DIR / f"holdout_result{sfx}.json", csv=C.OUT_DIR / f"grid_train_valid{sfx}.csv")
+                holdout=C.OUT_DIR / f"holdout_result{sfx}.json", csv=C.OUT_DIR / f"grid_train_valid{sfx}.csv",
+                price_check=C.OUT_DIR / f"price_check{sfx}.json")
 
 PICK_DTYPE = [("mi", "i4"), ("side", "i1"), ("t_fire", "i8"), ("tau", "i8"), ("price", "f8"),
               ("payout", "f8"), ("pnl", "f8"), ("agree", "i2"), ("oppose", "i2")]
@@ -138,6 +139,7 @@ def run_pooldef(args):
     """Simulate every (Y, W, K, M, D, band) for one pool definition on the given splits."""
     pkey, splits, ys, ws, ks, ms, ds, bands = args[:8]
     slip = args[8] if len(args) > 8 else C.EXTRA_SLIPPAGE
+    after_signal = len(args) > 9 and args[9]      # stricter check: entry price from a trade after the signal
     X, score, scope, N = pkey
     test = G["test"]
     res = {}
@@ -168,7 +170,7 @@ def run_pooldef(args):
                         tau = tf + dmin * 60
                         if tau >= start:          # entry must happen before the game starts
                             continue
-                        p = price_at(agg[side], tau, C.price_age(G["mtype"]))
+                        p = price_at(agg[side], tau, C.price_age(G["mtype"]), tf if after_signal else None)
                         if p is None:
                             continue
                         payout = row.payout0 if side == 0 else row.payout1
@@ -466,16 +468,48 @@ def cmd_holdout(a):
     print(f"HOLDOUT: {h.get('picks', 0)} picks, ROI {h.get('roi', float('nan')):.3f}, CI {h.get('ci')}")
 
 
+def cmd_price_check(a):
+    """Audit 2 (2026-12-14): re-run the LOCKED final rule requiring the entry price to come from a trade at or
+    after the signal (the default allows the last trade before it). A check, not a new choice: nothing is re-tuned
+    and the holdout result file is not touched."""
+    P = paths(a.type)
+    choice = json.load(open(P["choice"]))
+    k = tuple(choice["chosen"]["key"])
+    X, score, scope, N, y, w, kk, m, dmin, band = k
+    band = tuple(band) if band else None
+    lookbacks = choice.get("lookbacks") or sorted({X} | set(C.LOOKBACK_MONTHS))
+    G.update(load_context(connect(), lookbacks, a.type))
+    # exactly the games (and split) the choice was made on; games that finished since then are left out
+    split_of = {cid: sp for sp, ids in choice["split_ids"].items() for cid in ids}
+    test = G["test"][G["test"].condition_id.isin(split_of)].reset_index(drop=True)
+    if len(test) != len(split_of):
+        raise SystemExit("some games of the original run are missing from the database. Refusing to run.")
+    test["split"] = test.condition_id.map(split_of)
+    G["test"] = test
+    splits = ("train", "valid", "holdout")
+    out = {}
+    for name, strict in (("default", False), ("after_signal", True)):
+        r = run_pooldef(((X, score, scope, N), splits, (y,), (w,), (kk,), (m,), (dmin,), (band,),
+                         C.EXTRA_SLIPPAGE, strict))
+        ps = r.get((X, score, scope, N, y, w, kk, m, dmin, band), np.array([], dtype=PICK_DTYPE))
+        out[name] = {sp: summarize(ps, test, sp) for sp in splits}
+    out.update(params=key_dict(k), mtype=a.type, run_at=int(time.time()))
+    json.dump(out, open(P["price_check"], "w"), indent=1, default=str)
+    for name in ("default", "after_signal"):
+        print(name, {sp: (out[name][sp].get("picks"), round(out[name][sp].get("roi", float("nan")), 3))
+                     for sp in splits})
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["grid", "select", "holdout"])
+    ap.add_argument("cmd", choices=["grid", "select", "holdout", "price_check"])
     ap.add_argument("--lookbacks", nargs="+", type=int, default=list(C.LOOKBACK_MONTHS))
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--type", default="moneyline", choices=list(C.MARKET_TYPES), help="bet type to backtest")
     ap.add_argument("--force-rerun", action="store_true",
                     help="re-run holdout (only to fix a BUG; must be logged in DECISIONS.md)")
     a = ap.parse_args(argv)
-    {"grid": cmd_grid, "select": cmd_select, "holdout": cmd_holdout}[a.cmd](a)
+    {"grid": cmd_grid, "select": cmd_select, "holdout": cmd_holdout, "price_check": cmd_price_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

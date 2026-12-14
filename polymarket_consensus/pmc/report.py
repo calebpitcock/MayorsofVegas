@@ -305,6 +305,18 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
                     s = d_[sp]
                     A(f"<tr><td>+{float(slip) * 100:.0f}¢</td><td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
             A("</table>")
+        pc = json.load(open(P["price_check"])) if P["price_check"].exists() else None
+        if pc:
+            A("<h3>Stricter price check</h3><p>By default our entry price is the last trade before we enter, which can "
+              "be from just before the top bettors' own buying moved the price (a little optimistic). Here the same "
+              "rule only accepts a price from a trade made after the signal (skipping the pick if there is none). "
+              "Added after the second audit; nothing was re-tuned.</p><table><tr><th>Price rule</th><th>Period</th>"
+              + HEAD + "</tr>")
+            for name, lab_ in (("default", "last trade (default)"), ("after_signal", "trade after the signal")):
+                for sp in ("valid", "holdout"):
+                    s = pc[name][sp]
+                    A(f"<tr><td>{lab_}</td><td>{sp}</td>{stat_cells(s, s.get('ci'))}</tr>")
+            A("</table>")
         A("</section>")
 
         # ---- baselines

@@ -1,0 +1,79 @@
+{
+ "mtype": "spreads",
+ "key": [
+  3,
+  "pnl@any",
+  "all",
+  25,
+  1.0,
+  24,
+  2,
+  2,
+  15,
+  null
+ ],
+ "params": {
+  "X": 3,
+  "score": "pnl@any",
+  "scope": "all",
+  "N": 25,
+  "Y": 1.0,
+  "W": 24,
+  "K": 2,
+  "M": 2,
+  "D": 15,
+  "band": "none"
+ },
+ "lookbacks": [
+  3,
+  6
+ ],
+ "approved_at": 1797287480,
+ "expect": {
+  "picks": 14,
+  "win_rate": 0.5,
+  "avg_price": 0.5114285590428571,
+  "roi": -0.04690164937312582,
+  "pnl": -65.66230912237614,
+  "max_dd": 315.65290998000427,
+  "picks_per_month": 14.0,
+  "ci": [
+   -0.6747967479674797,
+   0.48437440683309746
+  ],
+  "n_days": 9,
+  "by_league": {
+   "cbb": {
+    "picks": 0
+   },
+   "cfb": {
+    "picks": 1,
+    "win_rate": 0.0,
+    "avg_price": 0.4699999674,
+    "roi": -1.0,
+    "pnl": -100.0,
+    "max_dd": 100.0,
+    "picks_per_month": 1.0
+   },
+   "nba": {
+    "picks": 7,
+    "win_rate": 0.42857142857142855,
+    "avg_price": 0.5242856980571429,
+    "roi": -0.20387665087888165,
+    "pnl": -142.71365561521716,
+    "max_dd": 237.83560683472936,
+    "picks_per_month": 7.0
+   },
+   "nfl": {
+    "picks": 6,
+    "win_rate": 0.6666666666666666,
+    "avg_price": 0.5033333288,
+    "roi": 0.29508557748806835,
+    "pnl": 177.05134649284102,
+    "max_dd": 200.0,
+    "picks_per_month": 6.0
+   }
+  }
+ },
+ "verdict": "No proven edge: 14 test bets, \u22124.7%. Paper tracking only."
+}

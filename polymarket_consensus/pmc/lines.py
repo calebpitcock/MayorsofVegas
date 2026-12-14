@@ -5,8 +5,10 @@ pre-game trades only). t_liq is the moment that amount was reached: the backtest
 line from t_liq on, so a line can't be chosen because of trading that came after the signal.
 Game-winner markets are not filtered (one market per game, all liquid).
 
-Two data checks also apply (ok = 0): the line value is missing, or the market closed less than an hour
-after its listed start (the start time is wrong, so "pre-game" trades may be in-game).
+Two data checks also apply (ok = 0): the line value is missing, or the GAME's result came in less than an hour
+after the listed start (the start time is wrong, so "pre-game" trades may be in-game). The game's result time is
+taken from its game-winner market (else its latest spread line), never from the line itself: an Over can resolve
+early when the total is reached, so using the line's own close would drop early Overs (audit 2, 2026-12-14).
 """
 from . import config as C
 
@@ -34,6 +36,7 @@ def liquidity_time(rows, start, min_usd=None):
 
 
 def line_ok(t_liq, line, game_start, closed_time):
+    """closed_time: when the GAME's result came in (see module doc), None while live."""
     return int(t_liq is not None and line is not None and
                (closed_time is None or closed_time >= game_start + C.LINE_MIN_CLOSE_AFTER_START_SEC))
 
@@ -42,7 +45,11 @@ def build_line_liquidity(con, cids=None, now=None):
     """(Re)compute line_liquidity for spread/total markets with a pulled aggressor feed.
     cids: limit to these markets. now: live use - also ignore trades after `now` (they don't exist yet anyway)."""
     con.execute(SCHEMA)
-    q = """SELECT m.condition_id, m.game_start, m.closed_time, json_extract(m.raw, '$.line') FROM markets m
+    q = """SELECT m.condition_id, m.game_start,
+        COALESCE((SELECT MAX(g.closed_time) FROM markets g WHERE g.event_id = m.event_id AND g.market_type = 'moneyline'),
+                 (SELECT MAX(g.closed_time) FROM markets g WHERE g.event_id = m.event_id AND g.market_type = 'spreads'),
+                 m.closed_time),
+        json_extract(m.raw, '$.line') FROM markets m
         WHERE m.market_type IN ('spreads', 'totals') AND m.game_start IS NOT NULL
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id = m.condition_id AND p.kind = 'taker')"""
     mk = con.execute(q).fetchall()

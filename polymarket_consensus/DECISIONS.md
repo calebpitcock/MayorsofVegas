@@ -149,3 +149,30 @@ Newest last. Each entry: date — decision — reason.
 - **Spreads holdout (run once, 2026-12-14): 14 picks, 7 won, ROI −4.7% (95% range −67% to +48%).** Below the
   30-pick minimum for a holdout, so it can't confirm anything. Baselines at the same times: favourite −14.6%,
   random side −4.1%. **Verdict: no proven edge.** Not re-tuned.
+
+## 2026-12-14 — second audit findings handled; over/under final choice (logged BEFORE its holdout)
+
+- Second independent audit (after the spreads holdout, before the over/under selection): **no look-ahead leak.**
+  - Entry price may come from the last trade *before* the signal (by up to 15 min for lines, 6 h for game
+    winner), i.e. before the experts' own buying moved the price: optimistic. **Handled as a check, not a re-tune:**
+    `backtest price_check` re-runs each LOCKED final rule requiring a trade at or after the signal, and the report
+    shows both. Reason: the spreads and game-winner holdouts were already used, so changing their rule now would be
+    tuning after seeing results.
+  - The "closed < 1 h after start" check now uses the GAME's result time (game-winner market), not the line's own:
+    an Over can resolve early. Re-checked: 0 of 48,202 lines change status, so nothing needed re-running.
+  - Tracker vs backtest entry prices differ (best ask at the hourly run vs. last trade ≤ 15 min old): disclosed;
+    live results measure "hourly checks at the best ask".
+- **Over/under:** 139,968 combinations on 10,329 lines; 8,257 had ≥100 training picks. Chosen by the pre-set rule:
+  top 200 bettors by ROI over the last 3 months (over/under only), positions ≥ 0.5× median bet opened within 1 h of
+  the game, K=3 agree, M ≤ 1 against, enter 1 min after the signal, no price band.
+  Train: 108 picks, ROI +32.5% (95% range +17% to +48%). Validation: 87 picks, ROI +21.4% (+5% to +38%).
+  Caution: with 140k combinations tested, strong training numbers are expected by luck alone; validation was used
+  for choosing, so it is biased upward. Only the holdout (run once now) and paper tracking are fair tests.
+- **Over/under holdout (run once, 2026-12-14): 49 picks, 41% won at ~51¢ average, ROI −23.1% (95% range −49% to
+  +3%).** Baselines at the same times: favourite −2.1%, random side −4.6%. The strong training/validation numbers did
+  not hold up: classic overfitting from testing 140k combinations. **Verdict: failed its final test.** Not re-tuned.
+- **Stricter price check (entry from a trade at or after the signal)**, same locked rules:
+  game winner holdout 20 picks +24.9% (default 30, +17.5%); spreads unchanged (its 15-min wait makes the two rules
+  identical); over/under holdout 39 picks −3.4% (default 49, −23.1%). No verdict changes.
+- `price_check` uses the exact games and split saved with each choice (5 game-winner games finished after that search
+  and would otherwise shift the split boundaries).
