@@ -112,3 +112,4 @@ Newest last. Each entry: date — decision — reason.
   tiny can't leak into rankings.
 - **Download rate raised to 20 requests/s** (docs: /v2/trades allows 300 per 10 s). Reason: the 96k-feed pull
   would otherwise take ~3.5 h.
+- 2026-12-14: user asked for **no notifications**. Hourly task recreated with notifications off; the first one (with push on) is paused.
