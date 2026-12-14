@@ -24,6 +24,13 @@ GRID_FILE = C.OUT_DIR / "grid.pkl"
 CHOICE_FILE = C.OUT_DIR / "final_choice.json"
 HOLDOUT_FILE = C.OUT_DIR / "holdout_result.json"
 
+
+def paths(mtype="moneyline"):
+    """Output files per bet type. Game winner (moneyline) keeps the original names."""
+    sfx = "" if mtype == "moneyline" else f"_{mtype}"
+    return dict(grid=C.OUT_DIR / f"grid{sfx}.pkl", choice=C.OUT_DIR / f"final_choice{sfx}.json",
+                holdout=C.OUT_DIR / f"holdout_result{sfx}.json", csv=C.OUT_DIR / f"grid_train_valid{sfx}.csv")
+
 PICK_DTYPE = [("mi", "i4"), ("side", "i1"), ("t_fire", "i8"), ("tau", "i8"), ("price", "f8"),
               ("payout", "f8"), ("pnl", "f8"), ("agree", "i2"), ("oppose", "i2")]
 KEY_FIELDS = ("X", "score", "scope", "N", "Y", "W", "K", "M", "D", "band")
@@ -34,21 +41,31 @@ G = {}   # shared, read-only context for worker processes (fork)
 # ------------------------------------------------------------------ context
 
 
-def pooldefs(lookbacks):
+def scores_for(mtype):
+    """Ranking scores. For spreads/totals also test experts ranked on ALL bet types combined ('roi@any')."""
+    return list(C.SCORES) + ([] if mtype == "moneyline" else [f"{s}@any" for s in C.SCORES])
+
+
+def rank_source(score, mtype):
+    return ("any", score[:-4]) if score.endswith("@any") else (mtype, score)
+
+
+def pooldefs(lookbacks, mtype="moneyline"):
     out = []
     for X in lookbacks:
-        for score in C.SCORES:
+        for score in scores_for(mtype):
             out += [(X, score, "all", n) for n in C.POOLS_OVERALL]
             out += [(X, score, "league", n) for n in C.POOLS_LEAGUE]
     return out
 
 
-def load_context(con, lookbacks):
-    mk = pd.read_sql("""SELECT m.condition_id, m.league, m.game_start, m.closed_time, m.payout0, m.payout1,
+def load_context(con, lookbacks, mtype="moneyline"):
+    mk = pd.read_sql("""SELECT m.condition_id, m.event_id, m.league, m.game_start, m.closed_time, m.payout0, m.payout1,
         m.fees_enabled, m.fee_rate FROM markets m WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL
+        AND m.market_type = :mt AND """ + C.MIN_VOLUME_SQL + """
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='all')
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='taker')
-        ORDER BY m.game_start""", con)
+        ORDER BY m.game_start""", con, params={"mt": mtype})
     lo = int(mk.game_start.min())
     first_full = month_start(lo) if lo == month_start(lo) else add_months(month_start(lo), 1)
     bt_start = add_months(first_full, max(lookbacks))
@@ -61,18 +78,24 @@ def load_context(con, lookbacks):
     test["split"] = np.where(test.game_start < t1, "train", np.where(test.game_start < t2, "valid", "holdout"))
 
     pools, union = {}, {}
-    for month, X, score, scope, rk, w in con.execute(
-            "SELECT month, lookback, score, scope, rank, wallet FROM pools"):
+    srcs = (mtype,) if mtype == "moneyline" else (mtype, "any")
+    for month, X, score, scope, rk, w, mt in con.execute(
+            f"SELECT month, lookback, score, scope, rank, wallet, mtype FROM pools WHERE mtype IN ({','.join('?' * len(srcs))})",
+            srcs):
         if X not in lookbacks:
             continue
+        if mt == "any":
+            score = f"{score}@any"
         sizes = (1,) + (C.POOLS_OVERALL if scope == "all" else C.POOLS_LEAGUE)
         for N in sizes:
             if rk <= N:
                 pools.setdefault((X, score, scope, N), {}).setdefault(month, set()).add(w)
                 union.setdefault((X, score, scope, N), set()).add(w)
     med = {}
-    for month, X, w, mb in con.execute("SELECT month, lookback, wallet, median_bet FROM median_bets"):
-        med.setdefault(X, {}).setdefault(month, {})[w] = mb
+    for month, X, w, mb, mt in con.execute(
+            f"SELECT month, lookback, wallet, median_bet, mtype FROM median_bets WHERE mtype IN ({','.join('?' * len(srcs))})",
+            srcs):
+        med.setdefault((X, mt), {}).setdefault(month, {})[w] = mb
     cand = set().union(*union.values()) if union else set()
 
     con.execute("DROP TABLE IF EXISTS temp.cand")
@@ -83,7 +106,8 @@ def load_context(con, lookbacks):
             SELECT t.condition_id, t.ts, t.wallet, t.outcome_index, t.side, t.price, t.size
             FROM trades t JOIN temp.cand c ON c.wallet=t.wallet
             JOIN markets m ON m.condition_id=t.condition_id
-            WHERE m.game_start >= ? AND t.ts < m.game_start ORDER BY t.condition_id, t.ts""", (bt_start,)):
+            WHERE m.game_start >= ? AND t.ts < m.game_start AND m.market_type = ? AND m.payout0 IS NOT NULL
+            ORDER BY t.condition_id, t.ts""", (bt_start, mtype)):
         d, p0 = side0_delta(oi, sd, p, sz)
         events.setdefault(cid, []).append((ts, w, d, p0))
         own.add((cid, ts, oi, sd, round(p, 6), round(sz, 6)))
@@ -93,14 +117,15 @@ def load_context(con, lookbacks):
     for cid, oi, sd, p, sz, ts in con.execute("""
             SELECT t.condition_id, t.outcome_index, t.side, t.price, t.size, t.ts FROM taker_trades t
             JOIN markets m ON m.condition_id=t.condition_id
-            WHERE m.game_start >= ? AND t.ts < m.game_start""", (bt_start,)):
+            WHERE m.game_start >= ? AND t.ts < m.game_start AND m.market_type = ? AND m.payout0 IS NOT NULL""",
+            (bt_start, mtype)):
         if (cid, ts, oi, sd, round(p, 6), round(sz, 6)) in own:
             n_drop += 1
             continue
         taker.setdefault(cid, []).append((oi, sd, p, ts))
     agg = {cid: aggressor_series(rows) for cid, rows in taker.items()}
     return dict(test=test, bt_start=bt_start, t1=t1, t2=t2, pools=pools, union=union, med=med,
-                events=events, agg=agg, lookbacks=lookbacks, n_expert_prints_dropped=n_drop)
+                events=events, agg=agg, lookbacks=lookbacks, n_expert_prints_dropped=n_drop, mtype=mtype)
 
 
 # ------------------------------------------------------------------ simulation
@@ -128,7 +153,8 @@ def run_pooldef(args):
         while b < start:
             bounds.append(b)
             b = add_months(b, 1)
-        series = sweep_market(evs, start, G["pools"].get(pk, {}), G["med"].get(X, {}), ys, bounds)
+        series = sweep_market(evs, start, G["pools"].get(pk, {}),
+                              G["med"].get((X, rank_source(score, G["mtype"])[0]), {}), ys, bounds)
         for y in ys:
             for w in ws:
                 ft = fire_table(series[y], start, None if w is None else w * 3600, ks, ms)
@@ -148,7 +174,20 @@ def run_pooldef(args):
                                 continue
                             res.setdefault((X, score, scope, N, y, w, k, m, dmin, band), []).append(
                                 (mi, side, tf, tau, p, payout, pnl, ag, op))
-    return {k: np.array(v, dtype=PICK_DTYPE) for k, v in res.items()}
+    out = {k: np.array(v, dtype=PICK_DTYPE) for k, v in res.items()}
+    if G["mtype"] != "moneyline":
+        out = {k: one_per_game(v) for k, v in out.items()}
+    return out
+
+
+def one_per_game(p):
+    """Spreads/totals have many lines per game: keep only the first pick (earliest entry) per game."""
+    if len(p) == 0:
+        return p
+    p = np.sort(p, order="tau")
+    ev = G["test"].event_id.values[p["mi"]]
+    _, first = np.unique(ev, return_index=True)
+    return np.sort(p[np.sort(first)], order="tau")
 
 
 def run_many(jobs, procs=4):
@@ -211,9 +250,9 @@ def key_dict(k):
 # ------------------------------------------------------------------ commands
 
 
-def all_keys(lookbacks):
+def all_keys(lookbacks, mtype="moneyline"):
     keys = []
-    for (X, score, scope, N) in pooldefs(lookbacks):
+    for (X, score, scope, N) in pooldefs(lookbacks, mtype):
         for y, w, k, m, d, b in itertools.product(C.Y_VALUES, C.W_HOURS, C.K_VALUES, C.M_VALUES,
                                                   C.D_MINUTES, C.PRICE_BANDS):
             keys.append((X, score, scope, N, y, w, k, m, d, b))
@@ -221,19 +260,20 @@ def all_keys(lookbacks):
 
 
 def cmd_grid(a):
-    if HOLDOUT_FILE.exists():
+    P = paths(a.type)
+    if P["holdout"].exists():
         raise SystemExit("Holdout already run - the grid is frozen (no re-searching after seeing holdout).")
     con = connect()
     t0 = time.time()
-    G.update(load_context(con, a.lookbacks))
+    G.update(load_context(con, a.lookbacks, a.type))
     test = G["test"]
     print(f"backtest markets from {iso(G['bt_start'])}: {len(test)} "
           f"(train<{iso(G['t1'])}<=valid<{iso(G['t2'])}<=holdout); "
           f"context loaded in {time.time()-t0:.0f}s", flush=True)
     jobs = [(pk, ("train", "valid"), C.Y_VALUES, C.W_HOURS, C.K_VALUES, C.M_VALUES, C.D_MINUTES, C.PRICE_BANDS)
-            for pk in pooldefs(a.lookbacks)]
+            for pk in pooldefs(a.lookbacks, a.type)]
     picks = run_many(jobs, a.procs)
-    keys = all_keys(a.lookbacks)
+    keys = all_keys(a.lookbacks, a.type)
     rows = []
     for k in keys:
         p = picks.get(k, np.array([], dtype=PICK_DTYPE))
@@ -244,12 +284,13 @@ def cmd_grid(a):
         rows.append(d)
     df = pd.DataFrame(rows)
     C.OUT_DIR.mkdir(parents=True, exist_ok=True)
-    df.to_csv(C.OUT_DIR / "grid_train_valid.csv", index=False)
-    meta = dict(n_combos=len(keys), bt_start=G["bt_start"], t1=G["t1"], t2=G["t2"], lookbacks=a.lookbacks,
+    df.to_csv(P["csv"], index=False)
+    meta = dict(n_combos=len(keys), mtype=a.type, bt_start=G["bt_start"], t1=G["t1"], t2=G["t2"], lookbacks=a.lookbacks,
                 n_expert_prints_dropped=G["n_expert_prints_dropped"],
                 n_markets=len(test), split_counts=test.split.value_counts().to_dict(), runtime_s=time.time() - t0)
-    with open(GRID_FILE, "wb") as f:
-        pickle.dump(dict(picks=picks, meta=meta, test=test[["condition_id", "league", "game_start", "split"]]), f)
+    with open(P["grid"], "wb") as f:
+        pickle.dump(dict(picks=picks, meta=meta,
+                         test=test[["condition_id", "event_id", "league", "game_start", "split"]]), f)
     print(f"{len(keys)} combos simulated in {time.time()-t0:.0f}s; "
           f"{(df.train_picks >= C.MIN_PICKS_TRAIN).sum()} have >= {C.MIN_PICKS_TRAIN} train picks", flush=True)
 
@@ -275,9 +316,10 @@ def sig_of(p, test):
 
 
 def cmd_select(a):
-    if HOLDOUT_FILE.exists():
+    P = paths(a.type)
+    if P["holdout"].exists():
         raise SystemExit("Holdout already run - selection is frozen (no tuning after seeing holdout).")
-    with open(GRID_FILE, "rb") as f:
+    with open(P["grid"], "rb") as f:
         g = pickle.load(f)
     picks, test, meta = g["picks"], g["test"], g["meta"]
     lookbacks = meta["lookbacks"]
@@ -324,14 +366,14 @@ def cmd_select(a):
     if not ok:
         raise SystemExit("No shortlisted combo has enough validation picks; nothing to choose.")
     best = max(ok, key=lambda r: r["valid"]["roi"])
-    choice = dict(chosen=best, shortlist=rows, n_combos_tested=meta["n_combos"], lookbacks=lookbacks,
+    choice = dict(chosen=best, shortlist=rows, n_combos_tested=meta["n_combos"], lookbacks=lookbacks, mtype=a.type,
                   n_eligible_train=sum(1 for c in tr.values() if c["picks"] >= C.MIN_PICKS_TRAIN),
                   n_stable_candidates=len(cands), chosen_at=int(time.time()),
                   split_ids={sp: sorted(test.condition_id[test.split == sp]) for sp in ("train", "valid", "holdout")},
                   rule="shortlist top %d by MEAN train ROI of combo + >=2 neighbours that make different bets; "
                        "choose highest validation ROI "
                        "with >= %d validation picks" % (C.SHORTLIST_SIZE, C.MIN_PICKS_VALID))
-    with open(CHOICE_FILE, "w") as f:
+    with open(P["choice"], "w") as f:
         json.dump(choice, f, indent=1, default=str)
     print(json.dumps(best["params"]), "train ROI %.3f valid ROI %.3f" % (best["train"]["roi"], best["valid"]["roi"]))
 
@@ -364,15 +406,16 @@ def summarize(p, test, split):
 
 
 def cmd_holdout(a):
-    if HOLDOUT_FILE.exists() and not a.force_rerun:
-        raise SystemExit(f"{HOLDOUT_FILE} exists: the holdout was already used once.")
-    choice = json.load(open(CHOICE_FILE))
+    P = paths(a.type)
+    if P["holdout"].exists() and not a.force_rerun:
+        raise SystemExit(f"{P['holdout']} exists: the holdout was already used once.")
+    choice = json.load(open(P["choice"]))
     k = tuple(choice["chosen"]["key"])
     X, score, scope, N, y, w, kk, m, dmin, band = k
     band = tuple(band) if band else None
     lookbacks = choice.get("lookbacks") or sorted({X} | set(C.LOOKBACK_MONTHS))
     con = connect()
-    G.update(load_context(con, lookbacks))
+    G.update(load_context(con, lookbacks, a.type))
     test = G["test"]
     for sp, ids in choice["split_ids"].items():   # same markets, same split as when the choice was made
         if sorted(test.condition_id[test.split == sp]) != ids:
@@ -411,7 +454,8 @@ def cmd_holdout(a):
                                    price=float(r["price"]), payout=float(r["payout"]), pnl=float(r["pnl"]),
                                    agree=int(r["agree"]), oppose=int(r["oppose"]))
                               for r in np.sort(p, order="tau") if test.split.iloc[r["mi"]] == "holdout"])
-    with open(HOLDOUT_FILE, "w") as f:
+    out["mtype"] = a.type
+    with open(P["holdout"], "w") as f:
         json.dump(out, f, indent=1, default=str)
     h = out["final"]["holdout"]
     print(f"HOLDOUT: {h.get('picks', 0)} picks, ROI {h.get('roi', float('nan')):.3f}, CI {h.get('ci')}")
@@ -422,6 +466,7 @@ def main(argv=None):
     ap.add_argument("cmd", choices=["grid", "select", "holdout"])
     ap.add_argument("--lookbacks", nargs="+", type=int, default=list(C.LOOKBACK_MONTHS))
     ap.add_argument("--procs", type=int, default=4)
+    ap.add_argument("--type", default="moneyline", choices=list(C.MARKET_TYPES), help="bet type to backtest")
     ap.add_argument("--force-rerun", action="store_true",
                     help="re-run holdout (only to fix a BUG; must be logged in DECISIONS.md)")
     a = ap.parse_args(argv)

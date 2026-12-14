@@ -12,9 +12,10 @@ def ts(s):
     return int(datetime.fromisoformat(s).replace(tzinfo=timezone.utc).timestamp())
 
 
-def add_market(con, cid, start, closed, payout0, league="nba"):
-    con.execute("INSERT INTO markets (condition_id, league, game_start, closed_time, closed, payout0, payout1)"
-                " VALUES (?,?,?,?,1,?,?)", (cid, league, start, closed, payout0, 1 - payout0))
+def add_market(con, cid, start, closed, payout0, league="nba", mtype="moneyline", event=None, volume=1e6):
+    con.execute("INSERT INTO markets (condition_id, event_id, league, market_type, game_start, closed_time, closed,"
+                " payout0, payout1, volume) VALUES (?,?,?,?,?,?,1,?,?,?)",
+                (cid, event or cid, league, mtype, start, closed, payout0, 1 - payout0, volume))
     for kind in ("all", "taker"):
         con.execute("INSERT INTO pull_state VALUES (?,?,0,0,0)", (cid, kind))
 
@@ -62,12 +63,13 @@ def test_grid_never_simulates_holdout_and_ignores_post_start_trades(tmp_path, mo
     # pools for each month: a,b,c are experts
     months = [ts(f"2026-{m:02d}-01") for m in range(1, 13)]
     con.executescript("""CREATE TABLE pools (month INTEGER, lookback INTEGER, score TEXT, scope TEXT, rank INTEGER,
-                                             wallet TEXT, value REAL);
-                         CREATE TABLE median_bets (month INTEGER, lookback INTEGER, wallet TEXT, median_bet REAL);""")
+                                             wallet TEXT, value REAL, mtype TEXT);
+                         CREATE TABLE median_bets (month INTEGER, lookback INTEGER, wallet TEXT, median_bet REAL,
+                                                   mtype TEXT);""")
     for mth in months:
         for r, w in enumerate("abc", 1):
-            con.execute("INSERT INTO pools VALUES (?,?,?,?,?,?,0)", (mth, 1, "pnl", "all", r, w))
-            con.execute("INSERT INTO median_bets VALUES (?,?,?,10)", (mth, 1, w))
+            con.execute("INSERT INTO pools VALUES (?,?,?,?,?,?,0,'moneyline')", (mth, 1, "pnl", "all", r, w))
+            con.execute("INSERT INTO median_bets VALUES (?,?,?,10,'moneyline')", (mth, 1, w))
     # 10 markets Feb..Nov; experts a,b buy side 0 before start; c buys AFTER start
     for i in range(10):
         st = ts(f"2026-{i + 2:02d}-15T20:00:00")
@@ -94,3 +96,59 @@ def test_grid_never_simulates_holdout_and_ignores_post_start_trades(tmp_path, mo
     assert np.all(p["price"] == 0.55)          # never the post-start 0.95, never expert b's own 0.50 fill
     assert np.all(p["t_fire"] == test.game_start.values[p["mi"]] - 3600)   # fired on b's trade
     assert (1, "pnl", "all", 50, 1.0, None, 3, 0, 15, None) not in res     # c's post-start trade ignored
+
+
+def test_spread_results_never_leak_into_game_winner_ranking(tmp_path, monkeypatch):
+    monkeypatch.setattr(E.C, "MIN_RESOLVED_MARKETS", 20)
+    con = build_db(tmp_path)
+    # 'late' wins big on 22 October SPREAD markets: must not lift them in the game-winner ranking
+    for i in range(22):
+        st = ts(f"2026-10-{1 + i:02d}T20:00:00")
+        add_market(con, f"sp{i}", st, st + 3 * 3600, 0.0, mtype="spreads", event=f"oct{i}")
+        trade(con, f"sp{i}", "late", 1, "BUY", 0.5, 5000, st - 3600)
+    con.commit()
+    # a tiny spread line (< $2,000 traded) where 'steady' wins big must be ignored like in the backtest
+    st = ts("2026-10-25T20:00:00")
+    add_market(con, "tiny", st, st + 3 * 3600, 1.0, mtype="spreads", event="tiny", volume=500)
+    trade(con, "tiny", "steady", 0, "BUY", 0.01, 10 ** 7, st - 3600)
+    con.commit()
+    E.build_wallet_market(con)
+    assert not con.execute("SELECT 1 FROM wallet_market WHERE condition_id='tiny'").fetchone()
+    nov = ts("2026-11-01")
+    E.build_pools(con, [nov], [3], ["nba"], ["moneyline", "spreads", "any"])
+    top = dict(con.execute("SELECT mtype, wallet FROM pools WHERE month=? AND score='pnl' AND scope='all' AND rank=1",
+                           (nov,)))
+    assert top["moneyline"] == "steady"
+    assert top["spreads"] == "late"
+    assert top["any"] == "late"
+
+
+def test_spreads_keep_only_first_pick_per_game(tmp_path):
+    con = connect(tmp_path / "s.sqlite")
+    con.executescript("""CREATE TABLE pools (month INTEGER, lookback INTEGER, score TEXT, scope TEXT, rank INTEGER,
+                                             wallet TEXT, value REAL, mtype TEXT);
+                         CREATE TABLE median_bets (month INTEGER, lookback INTEGER, wallet TEXT, median_bet REAL,
+                                                   mtype TEXT);""")
+    for mth in [ts(f"2026-{m:02d}-01") for m in range(1, 13)]:
+        for r, w in enumerate("ab", 1):
+            con.execute("INSERT INTO pools VALUES (?,?,?,?,?,?,0,'spreads')", (mth, 1, "pnl", "all", r, w))
+            con.execute("INSERT INTO median_bets VALUES (?,?,?,10,'spreads')", (mth, 1, w))
+    for i in range(10):
+        st = ts(f"2026-{i + 2:02d}-15T20:00:00")
+        for line, lead in (("x", 7200), ("y", 3600)):      # two lines of the same game; 'x' fires first
+            cid = f"g{i}{line}"
+            add_market(con, cid, st, st + 3 * 3600, 1.0, mtype="spreads", event=f"g{i}")
+            trade(con, cid, "a", 0, "BUY", 0.5, 100, st - lead - 60)
+            trade(con, cid, "b", 0, "BUY", 0.5, 100, st - lead)
+            con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, 0, "BUY", 0.5, 10, st - 9000))
+    add_market(con, "jan", ts("2026-01-01T00:00:00"), ts("2026-01-01T03:00:00"), 1.0, mtype="spreads")
+    con.commit()
+    B.G.clear()
+    B.G.update(B.load_context(con, [1], "spreads"))
+    res = B.run_pooldef(((1, "pnl", "all", 50), ("train", "valid", "holdout"), (1.0,), (None,), (2,), (0,), (1,),
+                         (None,)))
+    p = res[(1, "pnl", "all", 50, 1.0, None, 2, 0, 1, None)]
+    test = B.G["test"]
+    ev = test.event_id.values[p["mi"]]
+    assert len(ev) == len(set(ev)) == 10                       # one pick per game
+    assert all(test.condition_id.values[p["mi"]][i].endswith("x") for i in range(len(p)))   # the earliest line

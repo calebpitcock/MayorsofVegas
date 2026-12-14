@@ -1,10 +1,10 @@
 """Picks page: reports/picks.html, rebuilt by every `tracker run` (or `tracker dashboard`).
 
-Simple view of today's picks plus a game-style scoreboard (record, streaks, levels, badges).
-Paper money only. Reads SQLite tables `paper_picks` and `board`; makes no API calls.
+Today's picks for every approved bet type (game winner, spread, over/under) plus a game-style scoreboard:
+record, streaks, levels, badges, and a "proof meter" per bet type. Paper money only. Times in Eastern.
+Reads SQLite tables `paper_picks` and `board`; makes no API calls.
 """
 import html
-import json
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,13 +15,18 @@ from .report import line_chart
 
 LEVELS = [(0, "Tryouts", "🧢"), (10, "Rookie", "🌱"), (25, "Starter", "🏀"), (50, "All-Star", "⭐"),
           (100, "MVP", "🏆"), (200, "Hall of Fame", "👑")]
-PROOF_PICKS = 200        # roughly how many picks before a ~+17% edge stands out from luck (≈2 standard errors)
+PROOF_PICKS = 200        # per bet type: roughly how many picks before a ~+17% edge stands out from luck (≈2 SE)
 LEAGUE_ICON = {"nba": "🏀", "cbb": "🏀", "nfl": "🏈", "cfb": "🏈"}
 LEAGUE_NAME = {"nba": "NBA", "cbb": "College hoops", "nfl": "NFL", "cfb": "College football"}
+TYPE_NAME = {"moneyline": "Game winner", "spreads": "Spread", "totals": "Over/Under"}
+TYPE_ORDER = ("moneyline", "spreads", "totals")
 
 BOARD_SQL = """CREATE TABLE IF NOT EXISTS board (
-    condition_id TEXT PRIMARY KEY, league TEXT, question TEXT, out0 TEXT, out1 TEXT, game_start INTEGER,
-    a0 INTEGER, a1 INTEGER, n0 INTEGER, n1 INTEGER, fired_side INTEGER, t_fire INTEGER, updated_at INTEGER)"""
+    condition_id TEXT PRIMARY KEY, mtype TEXT, event_id TEXT, league TEXT, game TEXT, label0 TEXT, label1 TEXT,
+    game_start INTEGER, a0 INTEGER, a1 INTEGER, n0 INTEGER, n1 INTEGER, fired_side INTEGER, t_fire INTEGER,
+    updated_at INTEGER)"""
+PICK_FIELDS = ["condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
+               "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now"]
 
 
 def esc(s):
@@ -36,7 +41,8 @@ def result_of(p):
 
 
 def streaks(results):
-    cur = best = run = 0
+    """(current streak: +wins / -losses, best win streak). Pushes neither extend nor break a run."""
+    best = run = 0
     for r in results:
         if r == "W":
             run += 1
@@ -44,14 +50,14 @@ def streaks(results):
         elif r == "L":
             run = 0
     last = [r for r in results if r != "P"]
+    cur = 0
     if last:
-        s = last[-1]
         n = 0
         for r in reversed(last):
-            if r != s:
+            if r != last[-1]:
                 break
             n += 1
-        cur = n if s == "W" else -n
+        cur = n if last[-1] == "W" else -n
     return cur, best
 
 
@@ -60,31 +66,32 @@ def level_for(n):
     for lv in LEVELS:
         if n >= lv[0]:
             cur = lv
-    nxt = next((lv for lv in LEVELS if lv[0] > n), None)
-    return cur, nxt
+    return cur, next((lv for lv in LEVELS if lv[0] > n), None)
 
 
 def badges(settled, logged, tz):
     res = [result_of(p) for p in settled]
     wins = [p for p, r in zip(settled, res) if r == "W"]
     n = len(settled)
-    run = best3 = 0
+    run = best = 0
     for r in res:
         run = run + 1 if r == "W" else 0 if r == "L" else run
-        best3 = max(best3, run)
+        best = max(best, run)
     days = {}
     for p, r in zip(settled, res):
         days.setdefault(datetime.fromtimestamp(p["game_start"], tz).date(), []).append(r)
-    sweep = any(len(v) >= 2 and all(r == "W" for r in v) for v in days.values())
     pnl = sum(p["pnl"] for p in settled)
     win_rate = len(wins) / n if n else 0
     implied = sum(p["entry_price"] for p in settled) / n if n else 0
+    types_won = {p["mtype"] for p in wins}
     return [
         ("🎟️", "First Pick", "The experts agreed for the first time", len(logged) > 0),
         ("✅", "First Win", "A pick cashed", bool(wins)),
-        ("🎩", "Hat Trick", "3 wins in a row", best3 >= 3),
+        ("🎩", "Hat Trick", "3 wins in a row", best >= 3),
         ("🐶", "Underdog Bite", "Won a pick priced 40¢ or less", any(p["entry_price"] <= 0.40 for p in wins)),
-        ("🧹", "Clean Sweep", "2+ picks in one day, all won", sweep),
+        ("🧹", "Clean Sweep", "2+ picks in one day, all won", any(len(v) >= 2 and all(r == "W" for r in v)
+                                                                  for v in days.values())),
+        ("🎰", "Triple Threat", "Won a game winner, a spread and an over/under", len(types_won) >= 3),
         ("📈", "Beat the Book", "After 25 picks, won more often than the prices implied", n >= 25 and win_rate > implied),
         ("💰", "In the Green at 50", "50 picks and still in profit", n >= 50 and pnl > 0),
         ("💯", "Century", "100 picks settled", n >= 100),
@@ -95,50 +102,15 @@ def fmt_money(v):
     return ("+" if v > 0 else "−" if v < 0 else "") + f"${abs(v):,.0f}"
 
 
-def countdown(ts):
-    return f"<span class='cd' data-t='{int(ts)}'></span>"
+def fmt_pct(v, nd=1):
+    return f"{v * 100:+.{nd}f}%".replace("-", "−")
 
 
-def pick_card(p, tz):
-    lg = p["league"]
-    when = datetime.fromtimestamp(p["game_start"], tz).strftime("%-I:%M %p %Z")
-    other = esc(p["other"])
-    head = (f"<div class='card-top'><span>{LEAGUE_ICON.get(lg, '🎯')} {LEAGUE_NAME.get(lg, lg.upper())} · {when}</span>"
-            f"{chip(p)}</div>")
-    when_txt = "" if p["status"] == "pending" else "When picked: "
-    sharps = (f"<div class='sharps'>{when_txt}<b>{p['agree']}</b> of the top {p['N']} bettors are on {esc(p['outcome'])}"
-              f" · <b>{p['oppose']}</b> on {other}</div>")
-    if p["status"] == "pending":
-        body = (f"<div class='take'>TAKE <b>{esc(p['outcome'])}</b> <span class='muted'>vs {other}</span></div>"
-                f"<div class='muted'>The experts just agreed. The price gets locked in on the next check (1-minute wait rule).</div>")
-        return f"<div class='card pick'>{head}{body}{sharps}</div>"
-    if p["status"].startswith("skipped"):
-        why = {"skipped_price_band": f"price was {p['entry_price'] * 100:.0f}¢, outside the 10¢–90¢ range we allow",
-               "skipped_no_price": "no one was selling at the time we checked",
-               "skipped_started": "the game had already started when we checked"}.get(p["status"], p["status"])
-        return (f"<div class='card dim'>{head}<div class='take'>Pass on <b>{esc(p['outcome'])}</b>"
-                f" <span class='muted'>vs {other}</span></div><div class='muted'>Signal fired, but we skipped it: {esc(why)}. "
-                f"Doesn't count toward the record.</div>{sharps}</div>")
-    price = p["entry_price"]
-    win_amt = bet_pnl(price, 1.0, p["fee_rate"] or 0.0, C.STAKE)
-    line = (f"<div class='take'>TAKE <b>{esc(p['outcome'])}</b> <span class='muted'>vs {other}</span></div>"
-            f"<div class='price'>at <b>{price * 100:.0f}¢</b> "
-            f"<span class='muted'>(the market gives them a {price:.0%} chance)</span></div>"
-            f"<div class='payout'>Paper bet ${C.STAKE:.0f} → wins <b>{fmt_money(win_amt)}</b> if right, loses ${C.STAKE:.0f} if wrong</div>")
-    if p["status"] == "open" and p["game_start"] > time.time():
-        line += f"<div class='muted'>Starts {countdown(p['game_start'])}</div>"
-    line += moved_note(p)
-    return f"<div class='card pick {p['cls']}'>{head}{line}{sharps}</div>"
-
-
-def moved_note(p):
-    """Shown when top bettors moved after the pick. Informational: the pick stays (that is how it was backtested)."""
-    an, on = p.get("agree_now"), p.get("oppose_now")
-    if an is None or on is None or (on <= p["oppose"] and an >= p["agree"]):
-        return ""
-    return (f"<div class='moved'>⚠ Since the pick: now <b>{an}</b> top bettors on {esc(p['outcome'])}, "
-            f"<b>{on}</b> on {esc(p['other'])}. The pick still stands (the backtest kept picks like this; "
-            f"see DECISIONS.md, Dec 14).</div>")
+def take_text(p):
+    lab = esc(p["label"])
+    if p["mtype"] == "moneyline":
+        return f"TAKE <b>{lab}</b> to win <span class='muted'>vs {esc(p['other_label'])}</span>"
+    return f"TAKE <b>{lab}</b> <span class='muted'>· {esc(p['game'])}</span>"
 
 
 def chip(p):
@@ -148,148 +120,201 @@ def chip(p):
     if st.startswith("skipped"):
         return "<span class='chip c-dim'>⏭ SKIPPED</span>"
     if st == "open":
-        live = p["game_start"] <= time.time()
-        return "<span class='chip c-live'>" + ("🔴 IN PLAY" if live else "🟢 OPEN") + "</span>"
-    r = result_of(p)
+        return "<span class='chip c-live'>" + ("🔴 IN PLAY" if p["game_start"] <= time.time() else "🟢 OPEN") + "</span>"
     return {"W": f"<span class='chip c-win'>✅ WON {fmt_money(p['pnl'])}</span>",
             "L": f"<span class='chip c-loss'>❌ LOST {fmt_money(p['pnl'])}</span>",
-            "P": f"<span class='chip c-dim'>↔ PUSH {fmt_money(p['pnl'])}</span>"}[r]
+            "P": f"<span class='chip c-dim'>↔ PUSH {fmt_money(p['pnl'])}</span>"}[result_of(p)]
+
+
+def moved_note(p):
+    """Shown when top bettors moved after the pick. Informational: the pick stays (that is how it was backtested)."""
+    an, on = p.get("agree_now"), p.get("oppose_now")
+    if an is None or on is None or (on <= p["oppose"] and an >= p["agree"]):
+        return ""
+    return (f"<div class='moved'>⚠ Since the pick: now <b>{an}</b> top bettors on {esc(p['label'])}, "
+            f"<b>{on}</b> on {esc(p['other_label'])}. The pick still stands (the backtest kept picks like this).</div>")
+
+
+def pick_card(p, tz, N):
+    lg = p["league"]
+    when = datetime.fromtimestamp(p["game_start"], tz).strftime("%-I:%M %p ET")
+    head = (f"<div class='card-top'><span><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
+            f"{LEAGUE_ICON.get(lg, '🎯')} {LEAGUE_NAME.get(lg, lg.upper())} · {when}</span>{chip(p)}</div>")
+    pre = "" if p["status"] == "pending" else "When picked: "
+    sharps = (f"<div class='sharps'>{pre}<b>{p['agree']}</b> of the top {N.get(p['mtype'], '')} bettors on "
+              f"{esc(p['label'])} · <b>{p['oppose']}</b> on {esc(p['other_label'])}</div>")
+    if p["status"] == "pending":
+        return (f"<div class='card pick'>{head}<div class='take'>{take_text(p)}</div><div class='muted'>The experts just "
+                f"agreed. The price gets locked in on the next check.</div>{sharps}</div>")
+    if p["status"].startswith("skipped"):
+        why = {"skipped_price_band": (f"price was {p['entry_price'] * 100:.0f}¢, outside the range we allow"
+                                      if p["entry_price"] is not None else "price outside the range we allow"),
+               "skipped_no_price": "no one was selling when we checked",
+               "skipped_started": "the game had already started when we checked"}.get(p["status"], p["status"])
+        return (f"<div class='card dim'>{head}<div class='take'>Pass: {take_text(p)[5:]}</div><div class='muted'>The "
+                f"signal fired, but we skipped it: {esc(why)}. Doesn't count toward the record.</div>{sharps}</div>")
+    price = p["entry_price"]
+    win_amt = bet_pnl(price, 1.0, p["fee_rate"] or 0.0, C.STAKE)
+    body = (f"<div class='take'>{take_text(p)}</div>"
+            f"<div class='price'>at <b>{price * 100:.0f}¢</b> <span class='muted'>(the market gives it a {price:.0%} "
+            f"chance)</span></div><div class='payout'>Paper bet ${C.STAKE:.0f} → wins <b>{fmt_money(win_amt)}</b> if "
+            f"right, loses ${C.STAKE:.0f} if wrong</div>")
+    if p["status"] == "open" and p["game_start"] > time.time():
+        body += f"<div class='muted'>Starts <span class='cd' data-t='{int(p['game_start'])}'></span></div>"
+    cls = {"W": "won", "L": "lost"}.get(result_of(p), "")
+    return f"<div class='card pick {cls}'>{head}{body}{moved_note(p)}{sharps}</div>"
 
 
 def pips(n, k):
     return "".join("<i class='pip on'></i>" if i < n else "<i class='pip'></i>" for i in range(k))
 
 
-def build(con, combo, now=None, expect=None):
+def tile(label, value, sub, cls=""):
+    return (f"<div class='tile'><div class='muted'>{label}</div><div class='val {cls}'>{value}</div>"
+            f"<div class='muted'>{sub}</div></div>")
+
+
+def record_of(ps):
+    res = [result_of(p) for p in ps]
+    W, L, P = res.count("W"), res.count("L"), res.count("P")
+    return f"{W}–{L}" + (f"–{P}" if P else "")
+
+
+def build(con, appr, now=None, stale=None):
     now = int(now or time.time())
     tz = ZoneInfo(C.TRACK_TZ)
-    X, score, scope, N, y, w, K, M, dmin, band = combo["key"]
+    types = [t for t in TYPE_ORDER if t in appr]
+    keys = {t: appr[t]["key"] for t in types}
+    N = {t: keys[t][3] for t in types}
     con.execute(BOARD_SQL)
-    cols = ["condition_id", "league", "question", "outcome", "side", "game_start", "entry_price", "fee_rate",
-            "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now"]
     has = con.execute("SELECT 1 FROM sqlite_master WHERE name='paper_picks'").fetchone()
     have = {r[1] for r in con.execute("PRAGMA table_info(paper_picks)")} if has else set()
-    sel = ", ".join(c if c in have else f"NULL AS {c}" for c in cols)
-    picks = [dict(zip(cols, r)) for r in con.execute(
+    sel = ", ".join(c if c in have else f"NULL AS {c}" for c in PICK_FIELDS)
+    picks = [dict(zip(PICK_FIELDS, r)) for r in con.execute(
         f"SELECT {sel} FROM paper_picks ORDER BY game_start")] if has else []
-    outs = {}
     for p in picks:
-        o = con.execute("SELECT outcomes FROM markets WHERE condition_id=?", (p["condition_id"],)).fetchone()
-        names = json.loads(o[0]) if o and o[0] else ["?", "?"]
-        outs[p["condition_id"]] = names
-        p["other"] = names[1 - p["side"]] if len(names) == 2 else "the other side"
-        p["N"] = N
-        r = result_of(p)
-        p["cls"] = {"W": "won", "L": "lost"}.get(r, "")
+        p["mtype"] = p["mtype"] or "moneyline"
     settled = [p for p in picks if p["status"] == "settled"]
-    logged = [p for p in picks if not p["status"].startswith("skipped")]
-    board = [dict(zip(["cid", "league", "question", "out0", "out1", "start", "a0", "a1", "n0", "n1", "fired", "t_fire"], r))
-             for r in con.execute("""SELECT condition_id, league, question, out0, out1, game_start, a0, a1, n0, n1,
-                 fired_side, t_fire FROM board WHERE game_start > ? ORDER BY game_start""", (now,))]
+    logged = [p for p in picks if not (p["status"] or "").startswith("skipped")]
+    board = [dict(zip(["cid", "mt", "event", "league", "game", "l0", "l1", "start", "a0", "a1", "n0", "n1", "fired",
+                       "t_fire"], r))
+             for r in con.execute("""SELECT condition_id, mtype, event_id, league, game, label0, label1, game_start,
+                 a0, a1, n0, n1, fired_side, t_fire FROM board WHERE game_start > ? ORDER BY game_start, game""", (now,))]
 
     today = datetime.fromtimestamp(now, tz).date()
-    is_today = lambda ts: datetime.fromtimestamp(ts, tz).date() == today
-    todays = [p for p in picks if is_today(p["game_start"])]
-    logged_ids = {p["condition_id"] for p in picks}
-    for b in board:   # fired but waiting out the delay: show it now, logged on the next run
-        if b["fired"] is not None and b["cid"] not in logged_ids:
+    todays = [p for p in picks if datetime.fromtimestamp(p["game_start"], tz).date() == today]
+    picked = {(p["event_id"], p["mtype"]) for p in picks}
+    for b in board:      # fired, but the rule's short wait isn't over: shown now, logged on the next run
+        if b["fired"] is not None and (b["event"], b["mt"]) not in picked and b["mt"] in keys:
             s = b["fired"]
-            todays.append(dict(condition_id=b["cid"], league=b["league"], question=b["question"],
-                               outcome=b["out1"] if s else b["out0"], other=b["out0"] if s else b["out1"],
-                               game_start=b["start"], agree=b["a1"] if s else b["a0"], oppose=b["n0"] if s else b["n1"],
-                               status="pending", N=N, cls=""))
-    todays.sort(key=lambda p: p["game_start"])
+            todays.append(dict(mtype=b["mt"], league=b["league"], game=b["game"], label=b["l1"] if s else b["l0"],
+                               other_label=b["l0"] if s else b["l1"], game_start=b["start"],
+                               agree=b["a1"] if s else b["a0"], oppose=b["n0"] if s else b["n1"], status="pending"))
+    todays.sort(key=lambda p: (p["game_start"], TYPE_ORDER.index(p["mtype"])))
 
-    # scoreboard
     res = [result_of(p) for p in settled]
-    W, L, P = res.count("W"), res.count("L"), res.count("P")
     pnl = sum(p["pnl"] for p in settled)
     roi = pnl / (len(settled) * C.STAKE) if settled else None
     cur, best = streaks(res)
-    streak_txt = (f"🔥 {cur} W" if cur > 0 else f"🧊 {-cur} L" if cur < 0 else "—")
     lv, nxt = level_for(len(settled))
-    open_n = sum(1 for p in picks if p["status"] == "open")
 
-    A = []
-    A.append(f"""<header><div><h1>🎯 Sharp Consensus</h1>
-<div class='muted'>{today:%A, %B %-d} · updated {datetime.fromtimestamp(now, tz):%-I:%M %p %Z} · paper money only, no real bets</div></div>
-<div class='level'><span class='lv-ico'>{lv[2]}</span><div><div class='muted'>Level</div><b>{lv[1]}</b></div></div></header>""")
-
+    A = [f"""<header><div><h1>🎯 Sharp Consensus</h1>
+<div class='muted'>{today:%A, %B %-d} · updated {datetime.fromtimestamp(now, tz):%-I:%M %p} ET · paper money only, no real bets</div></div>
+<div class='level'><span class='lv-ico'>{lv[2]}</span><div><div class='muted'>Level</div><b>{lv[1]}</b></div></div></header>"""]
+    if stale:
+        A.append(f"<div class='banner'>⚠ This month's expert list hasn't been rebuilt yet: picks use the "
+                 f"{datetime.fromtimestamp(stale, tz):%B} list. Live results from these days are flagged.</div>")
     A.append("<section class='tiles'>"
-             + tile("Record", f"{W}–{L}" + (f"–{P}" if P else ""), "wins – losses")
-             + tile("Paper profit", fmt_money(pnl) if settled else "$0", f"$100 per pick, {len(settled)} settled",
+             + tile("Record", record_of(settled), "wins – losses, all bet types")
+             + tile("Paper profit", fmt_money(pnl) if settled else "$0", f"$100 per pick · {len(settled)} settled",
                     "pos" if pnl > 0 else "neg" if pnl < 0 else "")
-             + tile("Return", f"{roi:+.1%}" if roi is not None else "—", "profit ÷ money bet")
-             + tile("Streak", streak_txt, f"best win run: {best}")
+             + tile("Return", fmt_pct(roi) if roi is not None else "—", "profit ÷ money bet")
+             + tile("Streak", f"🔥 {cur} W" if cur > 0 else f"🧊 {-cur} L" if cur < 0 else "—", f"best win run: {best}")
              + "</section>")
 
-    # today's picks
     A.append("<section><h2>Today's picks</h2>")
     if todays:
-        A.append("<div class='cards'>" + "".join(pick_card(p, tz) for p in todays) + "</div>")
+        A.append("<div class='cards'>" + "".join(pick_card(p, tz, N) for p in todays) + "</div>")
     else:
         nxt_game = board[0]["start"] if board else None
-        A.append("<div class='empty'><div class='big'>No picks yet today</div><div class='muted'>"
-                 f"A pick appears when <b>{K}+</b> of the top {N} bettors are on the same team and no more than "
-                 f"<b>{M}</b> {'is' if M == 1 else 'are'} on the other. Most show up 1–3 hours before the game."
-                 + (f" Next game: {datetime.fromtimestamp(nxt_game, tz):%-I:%M %p}." if nxt_game else "")
+        A.append("<div class='empty'><div class='big'>No picks yet today</div><div class='muted'>A pick appears when "
+                 "enough of the top bettors are on the same side and almost none on the other (rules at the bottom). "
+                 "Most show up 1–3 hours before the game."
+                 + (f" Next game: {datetime.fromtimestamp(nxt_game, tz):%-I:%M %p} ET." if nxt_game else "")
                  + "</div></div>")
     A.append("</section>")
 
-    # heating up
     hot = []
     for b in board:
-        if b["fired"] is not None:
+        if b["fired"] is not None or b["mt"] not in keys:
             continue
+        K, M = keys[b["mt"]][6], keys[b["mt"]][7]
         s = 0 if b["a0"] >= b["a1"] else 1
-        n_on = b["a1"] if s else b["a0"]
-        n_vs = b["n0"] if s else b["n1"]
+        n_on, n_vs = (b["a1"], b["n0"]) if s else (b["a0"], b["n1"])
         if n_on >= max(2, K - 3):
-            hot.append((n_on, b, s, n_vs))
+            hot.append((n_on / K, b, s, n_on, n_vs, K, M))
     hot.sort(key=lambda h: (-h[0], h[1]["start"]))
-    A.append(f"<section><h2>🔥 Heating up <span class='muted'>(not picks yet)</span></h2>")
+    A.append("<section><h2>🔥 Heating up <span class='muted'>(not picks yet)</span></h2>")
     if hot:
         A.append("<div class='hot'>")
-        for n_on, b, s, n_vs in hot[:8]:
-            team, opp = (b["out1"], b["out0"]) if s else (b["out0"], b["out1"])
+        for _, b, s, n_on, n_vs, K, M in hot[:10]:
+            lab, opp = (b["l1"], b["l0"]) if s else (b["l0"], b["l1"])
             block = (f"<span class='warn'>blocked: {n_vs} on {esc(opp)} (max {M})</span>" if n_vs > M
                      else f"{K - n_on} more needed")
             A.append(f"<div class='hot-row'><span>{LEAGUE_ICON.get(b['league'], '')} "
                      f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p}</span>"
-                     f"<span><b>{esc(team)}</b> <span class='muted'>vs {esc(opp)}</span></span>"
-                     f"<span class='pips' title='{n_on} of {K} needed'>{pips(min(n_on, K), K)} {n_on}/{K}</span>"
-                     f"<span class='muted'>{block}</span></div>")
+                     f"<span><span class='tag t-{b['mt']}'>{TYPE_NAME[b['mt']]}</span> <b>{esc(lab)}</b>"
+                     + (f" <span class='muted'>· {esc(b['game'])}</span>" if b["mt"] != "moneyline"
+                        else f" <span class='muted'>vs {esc(opp)}</span>")
+                     + f"</span><span class='pips' title='{n_on} of {K} needed'>{pips(min(n_on, K), K)} {n_on}/{K}</span>"
+                       f"<span class='muted'>{block}</span></div>")
         A.append("</div>")
     else:
-        A.append(f"<p class='muted'>No game has {max(2, K - 3)}+ top bettors on one side yet.</p>")
+        A.append("<p class='muted'>No game is close to a pick yet.</p>")
     if board:
-        A.append(f"<details><summary>All of today's remaining games ({len(board)})</summary><table>"
-                 "<tr><th>Time</th><th>Game</th><th>Top bettors on each side</th></tr>")
+        games = {}
         for b in board:
-            A.append(f"<tr><td>{datetime.fromtimestamp(b['start'], tz):%-I:%M %p}</td>"
-                     f"<td>{LEAGUE_ICON.get(b['league'], '')} {esc(b['question'])}</td>"
-                     f"<td>{esc(b['out0'])} <b>{b['a0']}</b> · <b>{b['a1']}</b> {esc(b['out1'])}</td></tr>")
-        A.append("</table></details>")
+            games.setdefault(b["event"], {"start": b["start"], "league": b["league"], "game": b["game"]})[b["mt"]] = b
+            if b["mt"] == "moneyline":
+                games[b["event"]]["game"] = b["game"]
+        A.append(f"<details><summary>All of today's remaining games ({len(games)})</summary><table><tr><th>Time</th>"
+                 "<th>Game</th>" + "".join(f"<th>{TYPE_NAME[t]}</th>" for t in types) + "</tr>")
+        for g in sorted(games.values(), key=lambda g: g["start"]):
+            cells = []
+            for t in types:
+                b = g.get(t)
+                if not b:
+                    cells.append("<td class='muted'>–</td>")
+                    continue
+                s = 0 if b["a0"] >= b["a1"] else 1
+                lab, n_on, n_vs = (b["l1"], b["a1"], b["n0"]) if s else (b["l0"], b["a0"], b["n1"])
+                cells.append(f"<td>{esc(lab)} <b>{n_on}</b>·{n_vs}</td>" if n_on else "<td class='muted'>0·0</td>")
+            A.append(f"<tr><td>{datetime.fromtimestamp(g['start'], tz):%-I:%M %p}</td>"
+                     f"<td>{LEAGUE_ICON.get(g['league'], '')} {esc(g['game'])}</td>{''.join(cells)}</tr>")
+        A.append("</table><p class='muted'>Each cell: the side with the most top bettors, then <b>on it</b>·against it."
+                 " For spreads and over/unders, the line with the most agreement.</p></details>")
     A.append("</section>")
 
-    # progress + badges
-    pct = min(1.0, len(settled) / PROOF_PICKS)
-    ppm = (expect or {}).get("picks_per_month")
-    eta = ""
-    if ppm and len(settled) < PROOF_PICKS:
-        eta = f" At about {ppm:.0f} picks a month, that's roughly {(PROOF_PICKS - len(settled)) / ppm:.0f} more months."
-    nxt_txt = f"Next level: {nxt[2]} {nxt[1]} at {nxt[0]} picks." if nxt else "Top level reached."
-    A.append(f"""<section><h2>Is this real? The proof meter</h2>
-<div class='meter'><div class='fill' style='width:{pct * 100:.1f}%'></div>
-{''.join(f"<span class='tick' style='left:{lvl[0] / PROOF_PICKS * 100:.1f}%' title='{lvl[1]}'>{lvl[2]}</span>" for lvl in LEVELS[1:])}</div>
-<p><b>{len(settled)} of {PROOF_PICKS}</b> picks settled. It takes about {PROOF_PICKS} picks before a real edge
-can be told apart from a lucky run.{eta} {nxt_txt}</p>""")
-    if expect:
-        lo, hi = expect["ci"]
-        live = f"Live so far: <b>{roi:+.1%}</b> over {len(settled)} picks." if settled else "No settled picks yet."
-        A.append(f"<p class='muted'>Backtest expectation: about <b>{expect['roi']:+.1%}</b> return, but the honest range was "
-                 f"{lo:+.0%} to {hi:+.0%} (could be zero). {live}</p>")
-    A.append("</section>")
+    A.append("<section><h2>Scorecard by bet type</h2><div class='types'>")
+    for t in types:
+        st = [p for p in settled if p["mtype"] == t]
+        tp = sum(p["pnl"] for p in st)
+        ex = appr[t].get("expect") or {}
+        exp_txt = (f"Backtest: {fmt_pct(ex['roi'])} (range {fmt_pct(ex['ci'][0], 0)} to {fmt_pct(ex['ci'][1], 0)})"
+                   if ex.get("roi") is not None and ex.get("ci") else "Backtest: not run")
+        pct = min(1.0, len(st) / PROOF_PICKS)
+        A.append(f"<div class='tcard'><div class='card-top'><span class='tag t-{t}'>{TYPE_NAME[t]}</span>"
+                 f"<span class='muted'>{len(st)} of {PROOF_PICKS} picks</span></div>"
+                 f"<div class='trow'><span class='val sm'>{record_of(st)}</span>"
+                 f"<span class='val sm {'pos' if tp > 0 else 'neg' if tp < 0 else ''}'>{fmt_money(tp) if st else '$0'}</span>"
+                 f"<span class='val sm'>{fmt_pct(tp / (len(st) * C.STAKE)) if st else '—'}</span></div>"
+                 f"<div class='meter'><div class='fill' style='width:{pct * 100:.1f}%'></div></div>"
+                 f"<div class='muted'>{esc(exp_txt)}"
+                 + (f" · {esc(appr[t]['verdict'])}" if appr[t].get("verdict") else "") + "</div></div>")
+    A.append("</div><p class='muted'>The bar is the proof meter: it takes roughly 200 picks per bet type before a real "
+             f"edge can be told apart from a lucky run. Level up by collecting picks: "
+             + " → ".join(f"{lv_[2]} {lv_[1]} ({lv_[0]})" for lv_ in LEVELS)
+             + (f". Next: {nxt[2]} {nxt[1]} at {nxt[0]} settled picks." if nxt else ".") + "</p></section>")
 
     A.append("<section><h2>Badges</h2><div class='badges'>")
     for ico, name, desc, got in badges(settled, logged, tz):
@@ -298,28 +323,39 @@ can be told apart from a lucky run.{eta} {nxt_txt}</p>""")
     A.append("</div></section>")
 
     if len(settled) >= 2:
-        cum, pts = 0.0, [(0, 0.0)]
-        for i, p in enumerate(settled, 1):
-            cum += p["pnl"]
-            pts.append((i, cum))
+        series = []
+        for i, t in enumerate(types):
+            st = [p for p in settled if p["mtype"] == t]
+            if len(st) >= 1:
+                cum, pts = 0.0, [(0, 0.0)]
+                for j, p in enumerate(st, 1):
+                    cum += p["pnl"]
+                    pts.append((j, cum))
+                series.append((TYPE_NAME[t], f"var(--s{i + 1})", pts))
         A.append("<section><h2>Paper profit over time</h2>"
-                 + line_chart([("profit", "var(--s1)", pts)], "pick #", "profit ($)", lambda v: f"{v:.0f}",
-                              lambda v: f"${v:,.0f}", height=240) + "</section>")
+                 + line_chart(series, "pick #", "profit ($)", lambda v: f"{v:.0f}", lambda v: f"${v:,.0f}", height=240)
+                 + "</section>")
 
     recent = [p for p in reversed(picks) if p["status"] == "settled"][:15]
     if recent:
-        A.append("<section><h2>Recent results</h2><table><tr><th>Day</th><th>Pick</th><th>Price</th><th>Result</th></tr>")
+        A.append("<section><h2>Recent results</h2><table><tr><th>Day</th><th>Bet</th><th>Price</th><th>Result</th></tr>")
         for p in recent:
             A.append(f"<tr><td>{datetime.fromtimestamp(p['game_start'], tz):%b %-d}</td>"
-                     f"<td>{LEAGUE_ICON.get(p['league'], '')} {esc(p['outcome'])} <span class='muted'>vs {esc(p['other'])}</span></td>"
+                     f"<td><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
+                     f"{LEAGUE_ICON.get(p['league'], '')} {esc(p['label'])} <span class='muted'>· {esc(p['game'])}</span></td>"
                      f"<td>{p['entry_price'] * 100:.0f}¢</td><td>{chip(p)}</td></tr>")
         A.append("</table></section>")
 
-    A.append(f"""<section class='rules'><h2>The rule, in one line</h2>
-<p>Bet the side when <b>{K} or more</b> of the top {N} Polymarket bettors (ranked on the last {X} months of finished games)
-are on it with a normal-or-bigger bet, <b>at most {M}</b> {'is' if M == 1 else 'are'} on the other side, the game starts today,
-and the price is between {band[0] * 100:.0f}¢ and {band[1] * 100:.0f}¢. {open_n} pick(s) waiting on results.</p>
-<p class='muted'>Paper tracking only: nothing is ever bet for real. The backtest did not prove an edge; this page is how we find out.</p></section>""")
+    A.append("<section class='rules'><h2>The rules, in one line each</h2><ul>")
+    for t in types:
+        X, score, scope, Nn, y, w, K, M, dmin, band = keys[t]
+        who = "all bet types" if str(score).endswith("@any") else TYPE_NAME[t].lower() + " bets"
+        bt = f", price {band[0] * 100:.0f}¢–{band[1] * 100:.0f}¢" if band else ""
+        A.append(f"<li><b>{TYPE_NAME[t]}:</b> bet the side when <b>{K}+</b> of the top {Nn} bettors (ranked on their "
+                 f"last {X} months of {who}) are on it and <b>at most {M}</b> on the other side{bt}. One per game.</li>")
+    A.append("</ul><p class='muted'>Paper tracking only: nothing is ever bet for real. Picks are checked about once an "
+             "hour, so entry prices can differ from the backtest's (which entered 1–60 minutes after the signal). "
+             "Times are Eastern.</p></section>")
 
     page = PAGE.replace("{body}", "\n".join(A))
     C.REPORT_DIR.mkdir(exist_ok=True)
@@ -328,14 +364,10 @@ and the price is between {band[0] * 100:.0f}¢ and {band[1] * 100:.0f}¢. {open_
     return out
 
 
-def tile(label, value, sub, cls=""):
-    return (f"<div class='tile'><div class='muted'>{label}</div><div class='val {cls}'>{value}</div>"
-            f"<div class='muted'>{sub}</div></div>")
-
-
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="300">
-<title>Sharp Consensus · picks</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sharp Consensus picks</title>
+<meta name="claude:search" content="A daily sports picks board that flags a bet when many top Polymarket bettors agree on the same side of a basketball or football game. Shows today's pick cards, games close to a pick, and a game-style scoreboard with record, paper profit, streaks, levels and badges. Paper tracking only; also known as a consensus picks tracker or betting scoreboard.">
 <style>
 .viz-root { color-scheme: light; --surface-1:#ffffff; --surface-2:#f6f6f6; --text-primary:#191919;
   --text-secondary:#666666; --grid:#e6e6e6; --border:#dddddd;
@@ -343,26 +375,36 @@ PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { color-scheme: dark;
   --surface-1:#191919; --surface-2:#222222; --text-primary:#efefef; --text-secondary:#9c9c9c; --grid:#2e2e2e;
   --border:#383838; --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --win:#2fd0a0; --loss:#ff8a5c; --warn:#fbb315; } }
-body { margin:0; }
+:root[data-theme="dark"] .viz-root { color-scheme: dark;
+  --surface-1:#191919; --surface-2:#222222; --text-primary:#efefef; --text-secondary:#9c9c9c; --grid:#2e2e2e;
+  --border:#383838; --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --win:#2fd0a0; --loss:#ff8a5c; --warn:#fbb315; }
+body { margin:0; } html { background:#ffffff; } :root[data-theme="dark"] { background:#191919; }
 .viz-root { background:var(--surface-1); color:var(--text-primary); font:16px/1.5 system-ui,-apple-system,sans-serif;
   max-width:880px; margin:0 auto; padding:20px; min-height:100vh; box-sizing:border-box; }
 header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 h1 { font-size:28px; margin:0; } h2 { font-size:19px; margin:28px 0 10px; }
 .muted { color:var(--text-secondary); font-size:13.5px; font-weight:normal; }
+.banner { margin-top:14px; padding:10px 14px; border-radius:10px; background:var(--surface-2); color:var(--warn);
+  border:1px solid var(--warn); font-size:14px; }
 .level { display:flex; align-items:center; gap:8px; background:var(--surface-2); border:1px solid var(--border);
   border-radius:12px; padding:6px 14px; } .lv-ico { font-size:28px; }
 .tiles { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:18px; }
 .tile { background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:10px 14px; }
-.val { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
+.val { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; } .val.sm { font-size:20px; }
 .val.pos { color:var(--win); } .val.neg { color:var(--loss); }
+.tag { font-size:11.5px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; padding:2px 7px;
+  border-radius:6px; color:#fff; white-space:nowrap; }
+.t-moneyline { background:var(--s1); } .t-spreads { background:var(--s2); } .t-totals { background:var(--s3); }
 .cards { display:grid; gap:12px; }
 .card { border:1px solid var(--border); border-left:6px solid var(--s1); border-radius:12px; padding:14px 16px;
   background:var(--surface-1); }
 .card.won { border-left-color:var(--win); } .card.lost { border-left-color:var(--loss); }
 .card.dim { opacity:.7; border-left-color:var(--border); }
-.card-top { display:flex; justify-content:space-between; align-items:center; font-size:13.5px; color:var(--text-secondary); }
+.card-top { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13.5px;
+  color:var(--text-secondary); }
 .take { font-size:22px; margin:6px 0 2px; } .price { font-size:16px; } .payout { margin:4px 0; }
 .sharps { margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); font-size:14px; }
+.moved { margin-top:6px; padding:6px 10px; border-radius:8px; background:var(--surface-2); color:var(--warn); font-size:14px; }
 .chip { font-size:12.5px; font-weight:700; padding:3px 10px; border-radius:999px; border:1px solid var(--border);
   white-space:nowrap; }
 .c-win { color:var(--win); border-color:var(--win); } .c-loss { color:var(--loss); border-color:var(--loss); }
@@ -370,28 +412,29 @@ h1 { font-size:28px; margin:0; } h2 { font-size:19px; margin:28px 0 10px; }
 .empty { background:var(--surface-2); border-radius:12px; padding:18px; text-align:center; }
 .empty .big { font-size:20px; font-weight:700; margin-bottom:4px; }
 .hot { display:grid; gap:6px; }
-.hot-row { display:grid; grid-template-columns:90px 1fr 150px 180px; gap:10px; align-items:center;
+.hot-row { display:grid; grid-template-columns:80px 1fr 140px 170px; gap:10px; align-items:center;
   background:var(--surface-2); border-radius:10px; padding:8px 12px; font-size:14.5px; }
-.pip { display:inline-block; width:11px; height:11px; border-radius:50%; border:1.5px solid var(--s2); margin-right:3px;
-  vertical-align:-1px; } .pip.on { background:var(--s2); }
+.pip { display:inline-block; width:11px; height:11px; border-radius:50%; border:1.5px solid var(--s4); margin-right:3px;
+  vertical-align:-1px; } .pip.on { background:var(--s4); }
 .warn { color:var(--warn); }
-.moved { margin-top:6px; padding:6px 10px; border-radius:8px; background:var(--surface-2); color:var(--warn); font-size:14px; }
 details { margin-top:10px; } summary { cursor:pointer; color:var(--text-secondary); }
 table { border-collapse:collapse; font-size:14px; width:100%; margin-top:6px; }
-th,td { border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; }
+th,td { border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; vertical-align:top; }
 th { color:var(--text-secondary); font-weight:600; }
-.meter { position:relative; height:16px; background:var(--surface-2); border:1px solid var(--border); border-radius:999px;
-  margin:18px 0 8px; } .meter .fill { height:100%; background:var(--s3); border-radius:999px; min-width:4px; }
-.meter .tick { position:absolute; top:-22px; transform:translateX(-50%); font-size:15px; }
-.badges { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+.types { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+.tcard { border:1px solid var(--border); border-radius:12px; padding:10px 14px; background:var(--surface-2); }
+.trow { display:flex; justify-content:space-between; margin:6px 0; }
+.meter { height:12px; background:var(--surface-1); border:1px solid var(--border); border-radius:999px; margin:6px 0; }
+.meter .fill { height:100%; background:var(--s3); border-radius:999px; min-width:4px; }
+.badges { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
 .badge { display:flex; gap:10px; align-items:center; border:1px solid var(--border); border-radius:10px; padding:8px 12px; }
 .badge.locked { opacity:.5; } .badge.got { background:var(--surface-2); border-color:var(--s4); }
 .b-ico { font-size:26px; width:34px; text-align:center; }
-.rules { margin-top:30px; }
+.rules { margin-top:30px; } .rules li { margin-bottom:6px; }
 svg { width:100%; height:auto; } svg .grid { stroke:var(--grid); stroke-width:1; } svg .zero { stroke:var(--text-secondary); stroke-width:1; }
 svg .tick,svg .axis,svg .lbl { fill:var(--text-secondary); font-size:12px; } svg .lbl { fill:var(--text-primary); }
 svg .pt { stroke:var(--surface-1); stroke-width:2; }
-@media (max-width:640px) { .tiles { grid-template-columns:repeat(2,1fr); } .badges { grid-template-columns:1fr; }
+@media (max-width:640px) { .tiles, .badges { grid-template-columns:repeat(2,1fr); } .types { grid-template-columns:1fr; } .badge { padding:6px 8px; } .b-ico { font-size:22px; width:26px; }
   .hot-row { grid-template-columns:1fr 1fr; } .take { font-size:19px; } }
 </style></head><body><div class="viz-root">
 {body}

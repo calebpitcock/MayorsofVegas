@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 from . import api
-from .config import GAMMA, DATA_API, LEAGUES, MARKET_TYPES, PAGE_LIMIT, FETCH_WORKERS
+from .config import GAMMA, DATA_API, LEAGUES, MARKET_TYPES, MIN_LINE_VOLUME, PAGE_LIMIT, FETCH_WORKERS
 from .db import connect
 from .timeutil import parse_ts, add_months, month_start
 
@@ -50,17 +50,25 @@ ON CONFLICT(condition_id) DO UPDATE SET closed_time=excluded.closed_time, closed
  raw=excluded.raw"""
 
 
-def scan_events(con, league, start_iso, end_iso, closed="true"):
+def keep_market(m, closed, min_volume=True):
+    t = m.get("sportsMarketType")
+    if t not in MARKET_TYPES or not m.get("conditionId"):
+        return False
+    # closed lines: total traded must reach the download minimum (live lines: checked by the tracker)
+    return closed != "true" or not min_volume or float(m.get("volumeNum") or 0) >= MIN_LINE_VOLUME.get(t, 0)
+
+
+def scan_events(con, league, start_iso, end_iso, closed="true", min_volume=True):
     """Page through /events/keyset for every series of one league in [start, end)."""
     n_ev = n_mk = 0
     for sid in LEAGUES[league]["series_ids"]:
-        a, b = _scan_series(con, league, sid, start_iso, end_iso, closed)
+        a, b = _scan_series(con, league, sid, start_iso, end_iso, closed, min_volume)
         n_ev += a
         n_mk += b
     return n_ev, n_mk
 
 
-def _scan_series(con, league, sid, start_iso, end_iso, closed):
+def _scan_series(con, league, sid, start_iso, end_iso, closed, min_volume=True):
     cur, n_ev, n_mk = None, 0, 0
     while True:
         p = {"series_id": sid, "closed": closed, "end_date_min": start_iso,
@@ -73,7 +81,7 @@ def _scan_series(con, league, sid, start_iso, end_iso, closed):
         for e in evs:
             n_ev += 1
             for m in e.get("markets") or []:
-                if m.get("sportsMarketType") in MARKET_TYPES and m.get("conditionId"):
+                if keep_market(m, closed, min_volume):
                     rows.append(market_row(m, league, e.get("id")))
         if rows:
             con.executemany(UPSERT_MARKET, rows)
@@ -156,11 +164,11 @@ def store_trades(con, cid, tok_map, rows, kind):
     return len(data)
 
 
-def pull_markets_trades(con, todo, force=False, quiet=False):
-    """todo: list of (cid, token0, token1). Pulls 'all' and 'taker' feeds."""
+def pull_markets_trades(con, todo, force=False, quiet=False, kinds=("all", "taker")):
+    """todo: list of (cid, token0, token1). Pulls the 'all' and/or 'taker' feeds."""
     jobs = []
     for cid, t0, t1 in todo:
-        for kind in ("all", "taker"):
+        for kind in kinds:
             if not force and con.execute("SELECT 1 FROM pull_state WHERE condition_id=? AND kind=?",
                                          (cid, kind)).fetchone():
                 continue
@@ -194,8 +202,9 @@ def cmd_trades(args):
     start = int(datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc).timestamp())
     end = int(datetime.fromisoformat(args.end).replace(tzinfo=timezone.utc).timestamp())
     q = (f"SELECT condition_id, token0, token1 FROM markets WHERE closed=1 AND game_start>=? "
-         f"AND game_start<? AND league IN ({','.join('?'*len(args.leagues))}) ORDER BY game_start")
-    todo = con.execute(q, (start, end, *args.leagues)).fetchall()
+         f"AND game_start<? AND league IN ({','.join('?'*len(args.leagues))}) "
+         f"AND market_type IN ({','.join('?'*len(args.types))}) ORDER BY game_start")
+    todo = con.execute(q, (start, end, *args.leagues, *args.types)).fetchall()
     pull_markets_trades(con, todo, force=args.refresh)
 
 
@@ -208,6 +217,7 @@ def main(argv=None):
         s.add_argument("--end", required=True)
         s.add_argument("--leagues", nargs="+", default=list(LEAGUES))
         s.add_argument("--refresh", action="store_true", help="re-pull even if cached")
+        s.add_argument("--types", nargs="+", default=list(MARKET_TYPES), help="trades: which bet types")
     a = ap.parse_args(argv)
     {"markets": cmd_markets, "trades": cmd_trades}[a.cmd](a)
 

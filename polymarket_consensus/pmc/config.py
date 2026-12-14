@@ -24,12 +24,19 @@ LEAGUES = {
     "nfl": {"series_ids": [12185, 10187], "sport": "football"},     # current, nfl-2025
     "cfb": {"series_ids": [12756, 10210], "sport": "football"},     # current, cfb-2025
 }
-MARKET_TYPES = ("moneyline",)   # game-winner markets only (DECISIONS 2026-12-14)
+MARKET_TYPES = ("moneyline", "spreads", "totals")   # game winner, point spread, over/under
+# Spreads/totals come as ~30 lines per game; most are empty. Only download lines with at least this much
+# total traded (keeps 99% of the money). Only decides what is downloaded, never which side is bet.
+MIN_LINE_VOLUME = {"moneyline": 0, "spreads": 2000, "totals": 2000}
+# SQL form of the same minimum (used by the ranking table and the backtest so both see the same lines)
+MIN_VOLUME_SQL = ("COALESCE(m.volume, 0) >= CASE m.market_type "
+                  + " ".join(f"WHEN '{t}' THEN {v}" for t, v in MIN_LINE_VOLUME.items()) + " ELSE 0 END")
+RANK_ON = ("moneyline", "spreads", "totals", "any")   # expert rankings per bet type; 'any' = all types combined
 
 # Rate limiting: published limits are 300 req/10s for /v2/trades, 500/10s for /events.
 # We run at ~1/3 of the tighter one.
-MAX_REQ_PER_SEC = 10.0
-FETCH_WORKERS = 8
+MAX_REQ_PER_SEC = 20.0   # docs: /v2/trades allows 300 req / 10 s; stay at 2/3 of that
+FETCH_WORKERS = 16
 PAGE_LIMIT = 1000                 # /v2/trades max page size
 
 # ---------------- Expert selection ----------------
@@ -58,7 +65,7 @@ PRICE_BANDS = (None, (0.10, 0.90))
 
 # ---------------- Entry / settlement ----------------
 STAKE = 100.0
-TRACK_TZ = "America/Los_Angeles"  # what "today" means for the tracker (assumed Vegas time; change if needed)
+TRACK_TZ = "America/New_York"  # what "today" means for the tracker; user is on Eastern time (2026-12-14)
 MAX_PRICE_AGE_SEC = 6 * 3600      # skip pick if no aggressor trade on our side in last 6h
 EXTRA_SLIPPAGE = 0.0              # added on top of the observed taker price (sensitivity knob)
 
