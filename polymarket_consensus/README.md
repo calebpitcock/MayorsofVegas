@@ -6,7 +6,8 @@ Read-only research. It never places orders and never asks for or stores wallet k
 game and few (≤ M) are on the other side. This project measures whether that would have made money, without
 hindsight, and then paper-tracks it.
 
-Scope: game-winner markets for NBA, college basketball, NFL and college football. All settings are in
+Scope: game-winner, point-spread and over/under markets for NBA, college basketball, NFL and college football
+(each bet type is backtested separately: add `--type spreads` or `--type totals` to the backtest and report steps). All settings are in
 `pmc/config.py`. Every modelling choice and the reason for it is in `DECISIONS.md`.
 
 ## Setup
@@ -37,39 +38,40 @@ Add `--refresh` to a fetch command to re-download instead of using the cache. Us
 restrict leagues. To study another category (e.g. politics), add its Gamma series ids to `LEAGUES` in
 `pmc/config.py` and adjust `MARKET_TYPES`.
 
-## Paper tracking (after you approve a final combo)
+## Paper tracking (after you approve a rule)
 
 ```bash
-python -m pmc.tracker approve    # freezes the selected settings into data/approved_combo.json
-python -m pmc.tracker today      # today's games + how many top bettors are on each side right now
-python -m pmc.tracker run        # schedule this every few minutes on game days: logs picks
-python -m pmc.tracker summary    # weekly: reports/paper_summary.md (live results vs. backtest)
-python -m pmc.tracker dashboard  # rebuild the picks page from saved data (no API calls)
+python -m pmc.tracker approve [--type spreads] [--verdict "No proven edge yet"]   # freeze a backtested rule
+python -m pmc.tracker snapshot    # monthly, on the machine with the full database: refresh the expert lists
+python -m pmc.tracker run         # flag picks on today's games, settle finished ones, rebuild the picks page
+python -m pmc.tracker today       # same, printed, nothing logged
+python -m pmc.tracker summary     # weekly: reports/paper_summary.md (live results vs. backtest)
+python -m pmc.tracker dashboard   # rebuild the picks page from saved picks (no API calls)
 ```
 
-**Your picks page: `reports/picks.html`.** Open it in a browser and leave it open; it reloads every 5 minutes.
-It shows today's picks as cards ("TAKE Warriors at 44¢ · $100 wins +$121"), games that are close to a pick
-("heating up"), and a scoreboard: record, paper profit, streaks, levels (Tryouts → Rookie at 10 picks →
-Starter 25 → All-Star 50 → MVP 100 → Hall of Fame 200) and badges. The "proof meter" counts toward ~200
-settled picks, roughly what it takes to tell a real edge from luck.
+**Where it lives:** everything `run` needs is in `tracker_state/` (committed): approved rules
+(`approved_<type>.json`), this month's expert lists (`experts.json`) and every paper pick (`paper_picks.csv`).
+So `run` works on any machine with this repo, starting from an empty database: it pulls only today's games
+(about 10 seconds to a minute).
 
-**How often:** every 5 minutes on game days, from ~3 hours before the first game until the last one starts
-(most picks fire 1–3 hours before tip-off). This must run on a computer that stays on, with the data folder.
+**Your phone page:** a private claude.ai page, "Sharp Consensus picks", republished by an hourly scheduled task
+(10:07 AM to 11:07 PM Eastern) that runs `tracker run` in a fresh cloud session, commits `paper_picks.csv` and
+publishes `reports/picks.html`. It shows today's picks as cards ("TAKE Knicks −4.5 at 52¢ · $100 wins +$89"),
+games close to a pick ("heating up"), a scorecard per bet type, and a game-style scoreboard: record, paper profit,
+streaks, levels (Tryouts → Rookie 10 → Starter 25 → All-Star 50 → MVP 100 → Hall of Fame 200 picks) and
+badges. The proof meter counts toward ~200 settled picks per bet type, roughly what it takes to tell a real edge
+from luck.
 
-Example cron entry (every 5 min from 9am to 11pm, plus a Monday summary):
+**How often:** hourly by default. The rules were tested entering 1–60 minutes after the signal, so checking
+more often (e.g. every 5–15 minutes from 3 hours before the first game) is closer to the backtest. To run it
+yourself as well: `PMC_DB=/tmp/pmc_live.sqlite python -m pmc.tracker run` from this folder, then commit
+`tracker_state/paper_picks.csv` so the hourly job sees your picks.
 
-```
-*/5 9-23 * * * cd /path/to/polymarket_consensus && python -m pmc.tracker run >> data/tracker.log 2>&1
-0 9 * * 1    cd /path/to/polymarket_consensus && python -m pmc.tracker summary
-```
-
-Each run refreshes markets, pulls new trades, rebuilds the expert pool with the same monthly rolling rule
-when a new month starts, and flags picks only on games that start **today** (`TRACK_TZ` in `pmc/config.py`,
-default Pacific time). Picks are logged to the SQLite
-table `paper_picks` and `data/paper_picks.csv` (time, market, side, entry price, experts agreeing/opposing),
-with results filled in when games resolve. Live entry price = the best ask in the public order book at the
-time of the run, so the schedule adds up to its interval of delay (the chosen rule uses D = 1 minute,
-so run it every few minutes).
+**Rules of the game:** only games starting **today** in Eastern time; one pick per game per bet type; a pick
+locks in when it fires (later moves by top bettors are shown, not acted on); entry price = the best ask in the
+public order book at the time of the run; settled from Polymarket's final result. Each month, run
+`tracker snapshot` with the full database and commit `tracker_state/experts.json`; until then the page warns
+that last month's expert list is in use.
 
 ## How the backtest avoids fooling itself
 
@@ -92,7 +94,7 @@ pmc/core.py       time-safe building blocks (positions, signal sweep, prices, fe
 pmc/experts.py    monthly walk-forward ranking + bot filter
 pmc/backtest.py   grid / select / holdout
 pmc/report.py     HTML report
-pmc/tracker.py    paper tracker
+pmc/tracker.py    paper tracker (tracker_state/ holds its saved state)
 pmc/dashboard.py  picks page (reports/picks.html): today's picks + scoreboard
 tests/            leak tests + dashboard helpers
 DECISIONS.md      dated decisions with reasons
