@@ -56,3 +56,4 @@ Newest last. Each entry: date — decision — reason.
 - **Price-impact sensitivity**: the final choice is also reported paying +1¢ and +2¢ per share. — Audit #3: the median trade setting our price is ~$10.
 - **Tracker re-pulls games after close** if they were pulled while live. — Audit #6.
 - **"Edge" ranking now also needs ≥ $500 bought in the lookback** (as ROI already did). — The smoke expert list showed $1–$5 bettors topping the edge ranking; ratio scores on tiny capital are noise. Based on what the list looked like, not on any performance numbers.
+- **Fetcher memory leak fixed** (the 18-month pull was OOM-killed at 14 GB after ~6,800 feeds): finished downloads were kept alive by the futures dict. No data lost; the pull resumed from the saved per-market state.

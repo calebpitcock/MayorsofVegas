@@ -171,13 +171,16 @@ def pull_markets_trades(con, todo, force=False, quiet=False):
     with ThreadPoolExecutor(FETCH_WORKERS) as ex:
         futs = {ex.submit(fetch_trades, cid, kind == "taker"): (cid, tm, kind) for cid, tm, kind in jobs}
         for f in as_completed(futs):
-            cid, tm, kind = futs[f]
+            cid, tm, kind = futs.pop(f)     # drop our reference so the result can be freed
             try:
                 rows = f.result()
             except Exception as e:  # leave unmarked -> retried next run
                 print(f"FAILED {cid} {kind}: {e}", file=sys.stderr, flush=True)
                 continue
+            finally:
+                f._result = None             # as_completed may still hold the future briefly
             nrows += store_trades(con, cid, tm, rows, kind)
+            del rows
             done += 1
             if not quiet and (done % 100 == 0 or done == len(jobs)):
                 el = time.time() - t_start
