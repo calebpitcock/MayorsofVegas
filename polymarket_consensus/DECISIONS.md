@@ -176,3 +176,11 @@ Newest last. Each entry: date — decision — reason.
   identical); over/under holdout 39 picks −3.4% (default 49, −23.1%). No verdict changes.
 - `price_check` uses the exact games and split saved with each choice (5 game-winner games finished after that search
   and would otherwise shift the split boundaries).
+
+## 2026-12-14 — do "top bettors" keep winning the next month? (user question, analysis only)
+
+- Top 200 each month (same ranking as each chosen rule, past months only), their OWN results on bets that settled the
+  following month, Dec 2025 – Nov 2026: game winner **+4.0%** (9 of 11 months positive); spreads **−1.3%** (4 of 11);
+  over/under **−0.2%** (5 of 11). Partial Dec 2026 left out.
+- Reading: past "top" status barely carries over for spreads/totals (close to a coin flip), a little for game
+  winner. Copying adds cost (later, worse prices), so the backtest results are what you'd expect. No rule changed.
