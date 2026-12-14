@@ -156,10 +156,12 @@ def verdict(h, base):
                 f"That's encouraging, but many settings were tried, so treat it as a hypothesis and confirm it with "
                 f"paper tracking before risking money.")
     if roi > 0:
+        why = (f"the uncertainty range ({ci_txt(ci)[0]}) includes zero" if (not ci or ci[0] <= 0)
+               else f"it did not beat simply backing the favourite ({pct(fav)})")
         return ("No proven edge",
-                f"The model made {pct(roi)} per bet on the untouched test games, but the uncertainty range "
-                f"({ci_txt(ci)[0]}) includes zero (or it didn't beat the favourite baseline). This is what luck "
-                f"looks like as often as skill. Don't bet on it; paper-track it if you're curious.")
+                f"The model made {pct(roi)} per bet on the untouched test games ({s['picks']} bets), but {why}. "
+                f"With this few bets, a result like this happens by luck too often to call it skill. "
+                f"Don't bet real money on it yet; paper-track it.")
     return ("No edge",
             f"On the untouched test games the model lost {pct(-roi)} per bet after fees. Following these experts "
             f"this way doesn't beat the market.")

@@ -1,4 +1,4 @@
 data/
-reports/*.html
+reports/*.tmp.html
 __pycache__/
 *.pyc
