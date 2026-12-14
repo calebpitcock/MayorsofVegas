@@ -283,19 +283,37 @@ def run(log_picks=True):
             a0, a1, n0, n1 = ev["counts"]
             con.execute("UPDATE paper_picks SET agree_now=?, oppose_now=?, now_at=? WHERE condition_id=?",
                         (a1 if r[0] else a0, n0 if r[0] else n1, now, ev["cid"]))
+    fired = {}
+    for ev in evals:     # every line that fired, grouped per (game, bet type), earliest signal first
+        if ev["fire"]:
+            fired.setdefault((ev["event"], ev["mt"]), []).append(ev)
     new = []
-    for ev in board:
-        if not log_picks or not ev["fire"] or (ev["event"], ev["mt"]) in picked:
+    for gk, cands in fired.items():
+        if not log_picks or gk in picked:
             continue
-        X, score, scope, N, y, w, k, mm, dmin, band = appr[ev["mt"]]["key"]
-        t_sig, side, ag, op = ev["fire"]
-        if now < t_sig + dmin * 60:
+        X, score, scope, N, y, w, k, mm, dmin, band = appr[gk[1]]["key"]
+        cands.sort(key=lambda e: e["fire"][0])
+        if now < cands[0]["fire"][0] + dmin * 60:
             continue                     # the rule's waiting time isn't over yet: next run
-        status, price, src = "skipped_started", None, None
-        if now < ev["start"]:
-            price, src = best_ask(tok[ev["cid"]][side]), "clob_best_ask"
-            status = ("skipped_no_price" if price is None else
-                      "skipped_price_band" if band and not (band[0] <= price <= band[1]) else "open")
+        # like the backtest: the first line (in signal order) that can be bought inside the price range
+        chosen, status, price, src = cands[0], "skipped_started", None, None
+        if now < cands[0]["start"]:
+            first = None
+            for ev in cands:
+                if now < ev["fire"][0] + dmin * 60:
+                    break
+                p_ = best_ask(tok[ev["cid"]][ev["fire"][1]])
+                st_ = ("skipped_no_price" if p_ is None else
+                       "skipped_price_band" if band and not (band[0] <= p_ <= band[1]) else "open")
+                if first is None:
+                    first = (ev, st_, p_)
+                if st_ == "open":
+                    first = (ev, st_, p_)
+                    break
+            chosen, status, price = first
+            src = "clob_best_ask"
+        ev = chosen
+        t_sig, side, ag, op = ev["fire"]
         a0, a1, n0, n1 = ev["counts"]
         q = ev["quals"]
         rec = dict(condition_id=ev["cid"], mtype=ev["mt"], event_id=ev["event"], league=ev["league"], game=ev["game"],
@@ -308,7 +326,7 @@ def run(log_picks=True):
                    agree_now=a1 if side else a0, oppose_now=n0 if side else n1, now_at=now,
                    experts_month=stale or month_start(now))
         con.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})", list(rec.values()))
-        picked.add((ev["event"], ev["mt"]))
+        picked.add(gk)
         new.append(rec)
     for cid, side, price, fee in con.execute("""SELECT condition_id, side, entry_price, fee_rate FROM paper_picks
             WHERE status='open'""").fetchall():
