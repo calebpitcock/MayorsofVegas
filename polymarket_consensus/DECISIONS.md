@@ -81,3 +81,8 @@ Newest last. Each entry: date — decision — reason.
 - `reports/picks.html`, rebuilt on every `tracker run`: today's pick cards, "heating up" games (2+ of the 5 needed, clearly labelled not-picks), record/profit/streak tiles, levels by settled picks, badges, profit chart. — User asked for a simple, clear, fun view.
 - Levels and the "proof meter" are tied to settled-pick counts, not profit; the meter target is ~200 picks (at the backtest's ~+17% ROI and ~1.1 per-bet volatility, about where the edge is ~2 standard errors from zero). — Keeps the game honest: you level up by collecting evidence, not by a lucky week.
 - Skipped signals (price out of range, no seller, game started) are shown but don't count toward the record. Live outputs (`picks.html`, `today.csv`, `paper_summary.md`) are gitignored: they change every run.
+
+## 2026-12-14 — checked other market types (no change made)
+
+- Polymarket game markets, Sep 15–Dec 14 2026, by reported trading volume: game winner $1,499M; spreads $665M; totals (O/U) $364M; player props ~$13M total (NBA ~$7.5M, NFL ~$5M; none for college hoops). Quarter/half markets are small.
+- Spreads/totals come as many lines per game (NBA ≈ 29 spread lines per game). Tracker stays game-winner only until the user decides.
