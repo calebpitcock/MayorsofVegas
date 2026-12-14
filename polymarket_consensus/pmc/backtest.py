@@ -18,6 +18,7 @@ from . import config as C
 from .core import (aggressor_series, bet_pnl, fire_table, market_fee_rate, price_at,
                    side0_delta, sweep_market)
 from .db import connect
+from .lines import SCHEMA as LIQ_SCHEMA, gate_series
 from .timeutil import add_months, iso, month_start
 
 GRID_FILE = C.OUT_DIR / "grid.pkl"
@@ -60,9 +61,11 @@ def pooldefs(lookbacks, mtype="moneyline"):
 
 
 def load_context(con, lookbacks, mtype="moneyline"):
+    con.execute(LIQ_SCHEMA)
     mk = pd.read_sql("""SELECT m.condition_id, m.event_id, m.league, m.game_start, m.closed_time, m.payout0, m.payout1,
-        m.fees_enabled, m.fee_rate FROM markets m WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL
-        AND m.market_type = :mt AND """ + C.MIN_VOLUME_SQL + """
+        m.fees_enabled, m.fee_rate, l.t_liq FROM markets m LEFT JOIN line_liquidity l ON l.condition_id = m.condition_id
+        WHERE m.payout0 IS NOT NULL AND m.game_start IS NOT NULL
+        AND m.market_type = :mt AND """ + C.LINE_OK_SQL + """
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='all')
         AND EXISTS (SELECT 1 FROM pull_state p WHERE p.condition_id=m.condition_id AND p.kind='taker')
         ORDER BY m.game_start""", con, params={"mt": mtype})
@@ -155,15 +158,17 @@ def run_pooldef(args):
             b = add_months(b, 1)
         series = sweep_market(evs, start, G["pools"].get(pk, {}),
                               G["med"].get((X, rank_source(score, G["mtype"])[0]), {}), ys, bounds)
+        t_liq = None if G["mtype"] == "moneyline" else int(row.t_liq)
         for y in ys:
+            ser = gate_series(series[y], t_liq)     # lines: nothing before the line was liquid
             for w in ws:
-                ft = fire_table(series[y], start, None if w is None else w * 3600, ks, ms)
+                ft = fire_table(ser, start, None if w is None else w * 3600, ks, ms)
                 for (k, m), (tf, side, ag, op) in ft.items():
                     for dmin in ds:
                         tau = tf + dmin * 60
                         if tau >= start:          # entry must happen before the game starts
                             continue
-                        p = price_at(agg[side], tau, C.MAX_PRICE_AGE_SEC)
+                        p = price_at(agg[side], tau, C.price_age(G["mtype"]))
                         if p is None:
                             continue
                         payout = row.payout0 if side == 0 else row.payout1
@@ -384,7 +389,7 @@ def baselines_for(picks_final, test):
     for r in picks_final:
         row = test.iloc[r["mi"]]
         agg = G["agg"][row.condition_id]
-        pr = [price_at(agg[s], r["tau"], C.MAX_PRICE_AGE_SEC) for s in (0, 1)]
+        pr = [price_at(agg[s], r["tau"], C.price_age(G["mtype"])) for s in (0, 1)]
         fee = market_fee_rate(row.fees_enabled, row.fee_rate, r["tau"], row.league, C.FEE_SCHEDULE)
         pays = (row.payout0, row.payout1)
         res = [None if pr[s] is None else bet_pnl(pr[s], pays[s], fee, C.STAKE, C.EXTRA_SLIPPAGE) for s in (0, 1)]

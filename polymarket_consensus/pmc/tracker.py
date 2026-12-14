@@ -16,6 +16,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -27,13 +28,16 @@ from .backtest import paths, rank_source
 from .core import bet_pnl, counts_at, first_fire, market_fee_rate, side0_delta, sweep_market
 from .db import connect
 from .fetch import pull_markets_trades, scan_events
+from .lines import LINE_TYPES, build_line_liquidity, gate_series
 from .timeutil import add_months, iso, month_label, month_start
 
 STATE = C.ROOT / "tracker_state"
 PICKS_CSV = STATE / "paper_picks.csv"
 SNAPSHOT = STATE / "experts.json"
 TYPE_NAME = {"moneyline": "Game winner", "spreads": "Spread", "totals": "Over/Under"}
-LIVE_MIN_LINE_VOLUME = 200      # skip spread/total lines with almost no trading yet (saves API calls)
+# Live database: a scratch cache of today's games. Never the research database (keeps live pulls of unfinished
+# games out of the backtest data). PMC_DB overrides it.
+LIVE_DB = C.DATA_DIR / "live.sqlite"
 
 PICK_COLS = [("condition_id", "TEXT PRIMARY KEY"), ("mtype", "TEXT"), ("event_id", "TEXT"), ("league", "TEXT"),
              ("game", "TEXT"), ("label", "TEXT"), ("other_label", "TEXT"), ("side", "INTEGER"),
@@ -116,6 +120,13 @@ def cmd_approve(a):
     print("approved", a.type, out["params"])
 
 
+def stale_markets(con):
+    """Closed markets whose trades were downloaded before they closed (so later trades are missing)."""
+    return con.execute("""SELECT DISTINCT m.condition_id, m.token0, m.token1 FROM markets m JOIN pull_state p
+        ON p.condition_id = m.condition_id WHERE m.closed = 1 AND m.closed_time IS NOT NULL
+        AND p.pulled_at < m.closed_time""").fetchall()
+
+
 def cmd_snapshot(a):
     """Write this month's and last month's expert lists for every approved rule to tracker_state/experts.json.
     Needs the full database; first rebuilds the monthly rankings if this month is missing (same rolling rule)."""
@@ -134,6 +145,10 @@ def cmd_snapshot(a):
             WHERE closed=1 AND payout0 IS NOT NULL AND closed_time >= ?""", (now - 40 * 86400,))
                 if (r[4] or 0) >= C.MIN_LINE_VOLUME.get(r[3], 0)]
         pull_markets_trades(con, todo)
+        stale = stale_markets(con)
+        if stale:                       # downloaded while still open: trades are incomplete, fetch them again
+            print(f"re-pulling {len(stale)} markets downloaded before they closed", flush=True)
+            pull_markets_trades(con, stale, force=True)
         build_wallet_market(con)
         lo_ts = con.execute("SELECT MIN(game_start) FROM markets WHERE payout0 IS NOT NULL").fetchone()[0]
         lbs = sorted(set(C.LOOKBACK_MONTHS) | {v["key"][0] for v in appr.values()})
@@ -190,20 +205,31 @@ def refresh(con, now, types):
         scan_events(con, lg, iso(now - 86400), hi, closed="false")
     q = f"""SELECT condition_id, token0, token1, market_type, volume FROM markets WHERE closed=0
         AND game_start > ? AND game_start < ? AND market_type IN ({','.join('?' * len(types))}) ORDER BY game_start"""
+    # Lines need LINE_MIN_PRESTART_USD of aggressor trading; Gamma's volume is always at least that much, so lines
+    # below it in Gamma volume can't qualify yet (saves API calls). The aggressor feed then decides exactly.
     rows = [r for r in con.execute(q, (now, end_of_today(now), *types))
-            if r[3] == "moneyline" or (r[4] or 0) >= LIVE_MIN_LINE_VOLUME]
+            if r[3] == "moneyline" or (r[4] or 0) >= C.LINE_MIN_PRESTART_USD]
     pull_markets_trades(con, [r[:3] for r in rows], force=True, quiet=True, kinds=("all",))
+    lines = [r[:3] for r in rows if r[3] in LINE_TYPES]
+    if lines:
+        pull_markets_trades(con, lines, force=True, quiet=True, kinds=("taker",))
+        build_line_liquidity(con, [r[0] for r in lines], now=now)
     return [r[:4] for r in rows]
 
 
 def labels(mt, question, outcomes, raw):
-    """Plain-English names of the two sides ("Knicks −4.5" / "Hornets +4.5", "Over 208.5") and of the game."""
+    """Plain-English names of the two sides ("Knicks −4.5" / "Hornets +4.5", "Over 208.5") and of the game.
+    Spread sign comes from the question ("Spread: Knicks (-4.5)", always about the first outcome): Gamma's `line`
+    field has the wrong sign on some older markets."""
     names = json.loads(outcomes or '["side 0","side 1"]')
     try:
         line = float(json.loads(raw or "{}").get("line"))
     except (TypeError, ValueError):
         line = None
     q = question or ""
+    m = re.search(r"\(([+\-−]?\d+(?:\.\d+)?)\)\s*$", q)
+    if mt == "spreads" and m:
+        line = float(m.group(1).replace("−", "-"))
     if mt == "spreads" and line is not None:
         fmt = lambda v: f"{v:+g}".replace("-", "−")
         return [f"{names[0]} {fmt(line)}", f"{names[1]} {fmt(-line)}"], f"{names[0]} vs {names[1]}"
@@ -218,6 +244,12 @@ def evaluate(con, cid, key, now, snap, mt):
     row = con.execute("""SELECT league, game_start, question, outcomes, fees_enabled, fee_rate, event_id, raw
         FROM markets WHERE condition_id=?""", (cid,)).fetchone()
     lg, start = row[0], row[1]
+    t_liq = None
+    if mt in LINE_TYPES:            # a line only counts once it is liquid (same rule as the backtest)
+        liq = con.execute("SELECT t_liq, ok FROM line_liquidity WHERE condition_id=?", (cid,)).fetchone()
+        if not liq or not liq[1]:
+            return None
+        t_liq = liq[0]
     sc = "all" if scope == "all" else lg
     months = sorted(snap)[-2:]
     pools = {mo: set(snap[mo].get(mt, {}).get("pool", {}).get(sc, [])) for mo in months}
@@ -230,6 +262,7 @@ def evaluate(con, cid, key, now, snap, mt):
             d, p0 = side0_delta(oi, sd, p, sz)
             evs.append((ts, wal, d, p0))
     series = sweep_market(evs, start, pools, med, (y,), boundaries=[months[-1]])[y] if evs else []
+    series = gate_series(series, t_liq)
     quals = series[-1][1] if series else []
     w_sec = None if w is None else w * 3600
     labs, game = labels(mt, row[2], row[3], row[7])
@@ -263,20 +296,39 @@ def write_board(con, board, now):
     con.commit()
 
 
+def pick_record(ev, now, price, src, status, stale):
+    t_sig, side, ag, op = ev["fire"]
+    a0, a1, n0, n1 = ev["counts"]
+    q = ev["quals"]
+    return dict(condition_id=ev["cid"], mtype=ev["mt"], event_id=ev["event"], league=ev["league"], game=ev["game"],
+                label=ev["labels"][side], other_label=ev["labels"][1 - side], side=side, game_start=ev["start"],
+                t_signal=t_sig, t_detected=now, t_entry=now if price is not None else None, entry_price=price,
+                price_source=src,
+                fee_rate=market_fee_rate(ev["fees"][0], ev["fees"][1], now, ev["league"], C.FEE_SCHEDULE),
+                agree=ag, oppose=op, experts_agree=json.dumps([x[0] for x in q if x[1] == side]),
+                experts_oppose=json.dumps([x[0] for x in q if x[1] != side]), status=status,
+                agree_now=a1 if side else a0, oppose_now=n0 if side else n1, now_at=now,
+                experts_month=stale or month_start(now))
+
+
 def run(log_picks=True):
     appr = load_approved()
     if not appr:
         raise SystemExit("No approved rule. Review the report, then: python -m pmc.tracker approve")
-    con = connect()
+    con = connect(None if os.environ.get("PMC_DB") else LIVE_DB)
     load_picks(con)
     now = int(time.time())
     snap, stale = load_snapshot(now)
     games = refresh(con, now, list(appr))
-    evals = [evaluate(con, cid, appr[mt]["key"], now, snap, mt) for cid, _, _, mt in games]
+    evals = [e for e in (evaluate(con, cid, appr[mt]["key"], now, snap, mt) for cid, _, _, mt in games) if e]
     tok = {cid: (t0, t1) for cid, t0, t1, _ in games}
     board = per_game(evals)
     write_board(con, board, now)
-    picked = set(con.execute("SELECT event_id, mtype FROM paper_picks").fetchall())
+    # A game is locked for a bet type once it has a real (open or settled) pick. A line that fired but was skipped
+    # (price out of range, no seller) is logged once and never re-checked, but other lines of that game still can
+    # be picked - the same as the backtest, which takes the first line whose entry price passes.
+    picked = set(con.execute("SELECT event_id, mtype FROM paper_picks WHERE status IN ('open', 'settled')").fetchall())
+    logged = {r[0] for r in con.execute("SELECT condition_id FROM paper_picks")}
     for ev in evals:     # keep "top bettors now" current on lines we already picked (display only)
         r = con.execute("SELECT side FROM paper_picks WHERE condition_id=?", (ev["cid"],)).fetchone()
         if r:
@@ -284,8 +336,8 @@ def run(log_picks=True):
             con.execute("UPDATE paper_picks SET agree_now=?, oppose_now=?, now_at=? WHERE condition_id=?",
                         (a1 if r[0] else a0, n0 if r[0] else n1, now, ev["cid"]))
     fired = {}
-    for ev in evals:     # every line that fired, grouped per (game, bet type), earliest signal first
-        if ev["fire"]:
+    for ev in evals:     # every new line that fired, grouped per (game, bet type), earliest signal first
+        if ev["fire"] and ev["cid"] not in logged:
             fired.setdefault((ev["event"], ev["mt"]), []).append(ev)
     new = []
     for gk, cands in fired.items():
@@ -293,41 +345,23 @@ def run(log_picks=True):
             continue
         X, score, scope, N, y, w, k, mm, dmin, band = appr[gk[1]]["key"]
         cands.sort(key=lambda e: e["fire"][0])
-        if now < cands[0]["fire"][0] + dmin * 60:
-            continue                     # the rule's waiting time isn't over yet: next run
-        # like the backtest: the first line (in signal order) that can be bought inside the price range
-        chosen, status, price, src = cands[0], "skipped_started", None, None
-        if now < cands[0]["start"]:
-            first = None
-            for ev in cands:
-                if now < ev["fire"][0] + dmin * 60:
-                    break
-                p_ = best_ask(tok[ev["cid"]][ev["fire"][1]])
-                st_ = ("skipped_no_price" if p_ is None else
-                       "skipped_price_band" if band and not (band[0] <= p_ <= band[1]) else "open")
-                if first is None:
-                    first = (ev, st_, p_)
-                if st_ == "open":
-                    first = (ev, st_, p_)
-                    break
-            chosen, status, price = first
-            src = "clob_best_ask"
-        ev = chosen
-        t_sig, side, ag, op = ev["fire"]
-        a0, a1, n0, n1 = ev["counts"]
-        q = ev["quals"]
-        rec = dict(condition_id=ev["cid"], mtype=ev["mt"], event_id=ev["event"], league=ev["league"], game=ev["game"],
-                   label=ev["labels"][side], other_label=ev["labels"][1 - side], side=side, game_start=ev["start"],
-                   t_signal=t_sig, t_detected=now, t_entry=now if price is not None else None, entry_price=price,
-                   price_source=src,
-                   fee_rate=market_fee_rate(ev["fees"][0], ev["fees"][1], now, ev["league"], C.FEE_SCHEDULE),
-                   agree=ag, oppose=op, experts_agree=json.dumps([x[0] for x in q if x[1] == side]),
-                   experts_oppose=json.dumps([x[0] for x in q if x[1] != side]), status=status,
-                   agree_now=a1 if side else a0, oppose_now=n0 if side else n1, now_at=now,
-                   experts_month=stale or month_start(now))
-        con.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})", list(rec.values()))
-        picked.add(gk)
-        new.append(rec)
+        for ev in cands:                 # like the backtest: first line (signal order) buyable inside the price range
+            if now < ev["fire"][0] + dmin * 60:
+                break                    # the rule's waiting time isn't over yet: next run
+            price, src = None, None
+            if now >= ev["start"]:
+                status = "skipped_started"
+            else:
+                price, src = best_ask(tok[ev["cid"]][ev["fire"][1]]), "clob_best_ask"
+                status = ("skipped_no_price" if price is None else
+                          "skipped_price_band" if band and not (band[0] <= price <= band[1]) else "open")
+            rec = pick_record(ev, now, price, src, status, stale)
+            con.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})",
+                        list(rec.values()))
+            new.append(rec)
+            if status == "open":
+                picked.add(gk)
+                break
     for cid, side, price, fee in con.execute("""SELECT condition_id, side, entry_price, fee_rate FROM paper_picks
             WHERE status='open'""").fetchall():
         r = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (cid,)).fetchone()

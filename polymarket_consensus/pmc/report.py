@@ -220,9 +220,9 @@ def build(mtype="moneyline"):
     audit = (C.ROOT / "AUDIT.md").read_text() if (C.ROOT / "AUDIT.md").exists() else None
 
     n_trades = con.execute(f"""SELECT SUM(p.rows) FROM pull_state p JOIN markets m ON m.condition_id=p.condition_id
-        WHERE p.kind='all' AND m.market_type=? AND {C.MIN_VOLUME_SQL}""", (mtype,)).fetchone()[0] or 0
+        WHERE p.kind='all' AND m.market_type=? AND {C.LINE_OK_SQL}""", (mtype,)).fetchone()[0] or 0
     by_lg = con.execute(f"""SELECT league, COUNT(*), MIN(game_start), MAX(game_start) FROM markets m
-        WHERE payout0 IS NOT NULL AND market_type=? AND {C.MIN_VOLUME_SQL} GROUP BY league ORDER BY league""",
+        WHERE payout0 IS NOT NULL AND market_type=? AND {C.LINE_OK_SQL} GROUP BY league ORDER BY league""",
                         (mtype,)).fetchall()
     bots = con.execute("""SELECT lookback, reason, AVG(n) FROM bot_log WHERE mtype=? GROUP BY lookback, reason
                           ORDER BY lookback, reason""", (mtype,)).fetchall()
@@ -377,7 +377,7 @@ Fills by any candidate expert are removed before setting our price ({hold.get('n
 <li><b>Caveat:</b> before the real run, a pipeline smoke test (different settings) was run on data that overlaps
 the holdout weeks, so the holdout isn't perfectly untouched. No rule was changed because of those numbers (see AUDIT.md).
 The cleanest test is paper tracking from Dec 15, 2026.</li>
-<li>Only {tt} markets in NBA, college basketball, NFL and college football{'' if mtype == 'moneyline' else (': only lines with at least $' + format(C.MIN_LINE_VOLUME[mtype], ',') + ' traded (chosen by final volume, which only decides what was downloaded), and at most one pick per game (the first line to qualify)')}. Full details in DECISIONS.md.</li></ul></section>""")
+<li>Only {tt} markets in NBA, college basketball, NFL and college football{'' if mtype == 'moneyline' else (': a line only counts once at least $' + format(C.LINE_MIN_PRESTART_USD, ',') + ' has been traded on it before the game, and only from that moment on (so the choice of lines uses nothing that happened later); entry prices must be at most ' + str(C.MAX_PRICE_AGE_SEC_LINES // 60) + ' minutes old; at most one pick per game (the first line to qualify)')}. Full details in DECISIONS.md.</li></ul></section>""")
     A("<section><h2>Independent audit</h2>" + (f"<pre class='audit'>{esc(audit)}</pre>" if audit else
       "<p class='muted'>Audit not yet included.</p>") + "</section>")
 

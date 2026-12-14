@@ -203,6 +203,16 @@ def build(con, appr, now=None, stale=None):
 
     today = datetime.fromtimestamp(now, tz).date()
     todays = [p for p in picks if datetime.fromtimestamp(p["game_start"], tz).date() == today]
+    # spreads/totals can log several skipped lines for one game: show the real pick if there is one, else one skip
+    real = {(p["event_id"], p["mtype"]) for p in todays if not p["status"].startswith("skipped")}
+    seen, keep = set(), []
+    for p in sorted(todays, key=lambda p: p["t_detected"] or 0):
+        g = (p["event_id"], p["mtype"])
+        if p["status"].startswith("skipped") and (g in real or g in seen):
+            continue
+        seen.add(g)
+        keep.append(p)
+    todays = keep
     picked = {(p["event_id"], p["mtype"]) for p in picks}
     for b in board:      # fired, but the rule's short wait isn't over: shown now, logged on the next run
         if b["fired"] is not None and (b["event"], b["mt"]) not in picked and b["mt"] in keys:

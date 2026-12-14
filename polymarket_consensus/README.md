@@ -7,7 +7,9 @@ game and few (≤ M) are on the other side. This project measures whether that w
 hindsight, and then paper-tracks it.
 
 Scope: game-winner, point-spread and over/under markets for NBA, college basketball, NFL and college football
-(each bet type is backtested separately: add `--type spreads` or `--type totals` to the backtest and report steps). All settings are in
+(each bet type is backtested separately: add `--type spreads` or `--type totals` to the backtest and report steps).
+A spread or over/under line only counts once $2,000 has been traded on it **before the game**, and only from that
+moment on, so the choice of lines never uses what happened later (`pmc/lines.py`). All settings are in
 `pmc/config.py`. Every modelling choice and the reason for it is in `DECISIONS.md`.
 
 ## Setup
@@ -64,11 +66,12 @@ from luck.
 
 **How often:** hourly by default. The rules were tested entering 1–60 minutes after the signal, so checking
 more often (e.g. every 5–15 minutes from 3 hours before the first game) is closer to the backtest. To run it
-yourself as well: `PMC_DB=/tmp/pmc_live.sqlite python -m pmc.tracker run` from this folder, then commit
+yourself as well: `python -m pmc.tracker run` from this folder (it uses its own scratch database, `data/live.sqlite`), then commit
 `tracker_state/paper_picks.csv` so the hourly job sees your picks.
 
 **Rules of the game:** only games starting **today** in Eastern time; one pick per game per bet type; a pick
-locks in when it fires (later moves by top bettors are shown, not acted on); entry price = the best ask in the
+locks in when it fires (later moves by top bettors are shown, not acted on); for spreads/totals, a line whose price
+is outside the allowed range is skipped and the next line of that game to fire can still be picked; entry price = the best ask in the
 public order book at the time of the run; settled from Polymarket's final result. Each month, run
 `tracker snapshot` with the full database and commit `tracker_state/experts.json`; until then the page warns
 that last month's expert list is in use.

@@ -113,3 +113,26 @@ Newest last. Each entry: date — decision — reason.
 - **Download rate raised to 20 requests/s** (docs: /v2/trades allows 300 per 10 s). Reason: the 96k-feed pull
   would otherwise take ~3.5 h.
 - 2026-12-14: user asked for **no notifications**. Hourly task recreated with notifications off; the first one (with push on) is paused.
+
+## 2026-12-14 — audit caught a hindsight leak in spreads/totals; fixed before any results were seen
+
+- **Leak:** spread/total lines were chosen by Polymarket's *final* volume, which includes trading during the game.
+  A line that got busy because of what happened in the game could get into the test. The independent audit
+  flagged it; the spreads search was stopped and the totals search never started. **No spreads/totals results
+  were produced or looked at.**
+- **New rule (rankings, backtest and tracker alike):** a line counts only once **$2,000 has been traded on it
+  before the game** (aggressor price × size), and only **from that moment on** (`t_liq`, `pmc/lines.py`): a signal
+  that was already there fires at `t_liq`, never earlier. Reason: uses only what was known at the time.
+  The old $2,000 final-volume filter now only describes what was downloaded; checked on 1,500 lines that final
+  volume ≥ pre-game trading (1 exception), so nothing that passes the new rule is missing.
+- **Spread/total entry price must be ≤ 15 min old** (was 6 h, still 6 h for game winner). Reason: thin lines; an
+  hours-old price is not one you could get.
+- **Data checks:** lines with no line value, or closed < 1 h after their listed start (wrong start time, so
+  "pre-game" trades may be in-game), are left out. Game winner has 26 such markets; left in, to keep the locked,
+  already-tested game-winner backtest unchanged (disclosed in the audit).
+- **Tracker:** a game is locked only by a real pick; a line skipped for price is logged once and other lines of that
+  game can still be picked (same as the backtest). Default database is now `data/live.sqlite`, never the research
+  database. The monthly snapshot re-downloads markets fetched before they closed. Spread signs come from the
+  question text (Gamma's `line` sign is flipped on 2,072 older lines).
+- Fees on Sep–Oct 2026 lines checked: genuine `zero_fees` markets, not missing data.
+- 10 new tests cover these (`tests/test_lines.py`).

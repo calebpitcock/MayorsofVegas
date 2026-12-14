@@ -70,3 +70,30 @@ CHECKED AND FOUND OK (by the auditor)
 - Opposite-side taker conversion (sell other side at q = pay 1-q) is right. Median price age 96s.
 - Position/cost-basis math, split equivalence and flips are correct. The fast and slow fire logic agree.
 - The fee formula matches Gamma (exponent 1). Stake, fee, ROI, drawdown and bootstrap code are correct.
+
+
+SECOND AUDIT: SPREADS & OVER/UNDERS (2026-12-14)
+Reviewer: a separate agent that did not write the code. Run after the spread/total code was written and
+the download finished, BEFORE any spread/total backtest result existed.
+
+1. HIGH: lines were chosen by FINAL volume, which includes in-game trading (hindsight).
+   -> FIXED before any result was produced or seen (spreads search stopped mid-run, totals never started).
+      A line counts only once $2,000 was traded on it before the game, and only from that moment on.
+      Same rule in rankings, backtest and tracker. Tests: in-game volume can't qualify a line; a signal
+      before the line is liquid fires only when it becomes liquid.
+2. MEDIUM: entry prices on thin lines could be hours old.
+   -> FIXED. Spread/total prices must be at most 15 minutes old. Test added.
+3. MEDIUM (tracker): a skipped line (price out of range) locked the whole game, unlike the backtest.
+   -> FIXED. Only a real pick locks a game. Test added.
+4. MEDIUM: tracker and backtest used different line filters.
+   -> FIXED by the shared pre-game rule (the tracker reads the same aggressor feed).
+5. Fees: some Sep-Oct 2026 lines show 0% fees. -> CHECKED: genuine `zero_fees` markets on Polymarket.
+6. Tracker used the research database by default, and the stale re-pull (finding 6 above) was lost in a
+   rewrite. -> FIXED. Default is data/live.sqlite; the monthly snapshot re-downloads markets fetched before
+   they closed. Test added.
+7. Markets that closed < 1 h after their listed start may have wrong start times.
+   -> Spreads/totals: excluded (13 lines). Game winner: 26 such markets left in, to keep the already-tested,
+      locked game-winner backtest unchanged. Disclosed.
+8. Lines with no line value. -> Excluded (15 lines).
+9. Spread labels: Gamma's line sign is flipped on older markets. -> Labels now use the question text. Test added.
+10. Tracker checks hourly; backtest enters 1-60 min after a signal. -> NOTED (DECISIONS.md, README).

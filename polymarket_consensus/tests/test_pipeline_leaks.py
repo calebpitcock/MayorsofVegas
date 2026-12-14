@@ -13,15 +13,32 @@ def ts(s):
 
 
 def add_market(con, cid, start, closed, payout0, league="nba", mtype="moneyline", event=None, volume=1e6):
+    raw = '{"line": -1.5}' if mtype != "moneyline" else "{}"
     con.execute("INSERT INTO markets (condition_id, event_id, league, market_type, game_start, closed_time, closed,"
-                " payout0, payout1, volume) VALUES (?,?,?,?,?,?,1,?,?,?)",
-                (cid, event or cid, league, mtype, start, closed, payout0, 1 - payout0, volume))
+                " payout0, payout1, volume, raw) VALUES (?,?,?,?,?,?,1,?,?,?,?)",
+                (cid, event or cid, league, mtype, start, closed, payout0, 1 - payout0, volume, raw))
     for kind in ("all", "taker"):
         con.execute("INSERT INTO pull_state VALUES (?,?,0,0,0)", (cid, kind))
 
 
 def trade(con, cid, wallet, oi, side, price, size, t):
     con.execute("INSERT INTO trades VALUES (?,?,?,?,?,?,?,NULL)", (cid, wallet, oi, side, price, size, t))
+
+
+def taker(con, cid, price, size, t, oi=0, side="BUY"):
+    con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, oi, side, price, size, t))
+
+
+def liquid(con, cid, t, usd=2500):
+    """Public (non-expert) aggressor trading of `usd` at time t: makes a spread/total line count from t on."""
+    taker(con, cid, 0.5, usd / 0.5, t, oi=1, side="SELL")
+
+
+def expert_tables(con):
+    con.executescript("""CREATE TABLE pools (month INTEGER, lookback INTEGER, score TEXT, scope TEXT, rank INTEGER,
+                                             wallet TEXT, value REAL, mtype TEXT);
+                         CREATE TABLE median_bets (month INTEGER, lookback INTEGER, wallet TEXT, median_bet REAL,
+                                                   mtype TEXT);""")
 
 
 def build_db(tmp_path):
@@ -106,11 +123,15 @@ def test_spread_results_never_leak_into_game_winner_ranking(tmp_path, monkeypatc
         st = ts(f"2026-10-{1 + i:02d}T20:00:00")
         add_market(con, f"sp{i}", st, st + 3 * 3600, 0.0, mtype="spreads", event=f"oct{i}")
         trade(con, f"sp{i}", "late", 1, "BUY", 0.5, 5000, st - 3600)
+        liquid(con, f"sp{i}", st - 7200)
     con.commit()
-    # a tiny spread line (< $2,000 traded) where 'steady' wins big must be ignored like in the backtest
+    # a thin spread line (< $2,000 traded BEFORE the game) where 'steady' wins big must be ignored, even though
+    # its final volume is huge: the volume came during the game, which a pre-game rule can't know (audit test a)
     st = ts("2026-10-25T20:00:00")
-    add_market(con, "tiny", st, st + 3 * 3600, 1.0, mtype="spreads", event="tiny", volume=500)
+    add_market(con, "tiny", st, st + 3 * 3600, 1.0, mtype="spreads", event="tiny", volume=10 ** 6)
     trade(con, "tiny", "steady", 0, "BUY", 0.01, 10 ** 7, st - 3600)
+    liquid(con, "tiny", st - 3600, usd=500)
+    liquid(con, "tiny", st + 600, usd=50_000)            # in-game trading
     con.commit()
     E.build_wallet_market(con)
     assert not con.execute("SELECT 1 FROM wallet_market WHERE condition_id='tiny'").fetchone()
@@ -125,10 +146,7 @@ def test_spread_results_never_leak_into_game_winner_ranking(tmp_path, monkeypatc
 
 def test_spreads_keep_only_first_pick_per_game(tmp_path):
     con = connect(tmp_path / "s.sqlite")
-    con.executescript("""CREATE TABLE pools (month INTEGER, lookback INTEGER, score TEXT, scope TEXT, rank INTEGER,
-                                             wallet TEXT, value REAL, mtype TEXT);
-                         CREATE TABLE median_bets (month INTEGER, lookback INTEGER, wallet TEXT, median_bet REAL,
-                                                   mtype TEXT);""")
+    expert_tables(con)
     for mth in [ts(f"2026-{m:02d}-01") for m in range(1, 13)]:
         for r, w in enumerate("ab", 1):
             con.execute("INSERT INTO pools VALUES (?,?,?,?,?,?,0,'spreads')", (mth, 1, "pnl", "all", r, w))
@@ -140,9 +158,12 @@ def test_spreads_keep_only_first_pick_per_game(tmp_path):
             add_market(con, cid, st, st + 3 * 3600, 1.0, mtype="spreads", event=f"g{i}")
             trade(con, cid, "a", 0, "BUY", 0.5, 100, st - lead - 60)
             trade(con, cid, "b", 0, "BUY", 0.5, 100, st - lead)
-            con.execute("INSERT INTO taker_trades VALUES (?,?,?,?,?,?)", (cid, 0, "BUY", 0.5, 10, st - 9000))
+            liquid(con, cid, st - 9000)
+            taker(con, cid, 0.5, 10, st - lead - 300)
     add_market(con, "jan", ts("2026-01-01T00:00:00"), ts("2026-01-01T03:00:00"), 1.0, mtype="spreads")
+    liquid(con, "jan", ts("2025-12-31T20:00:00"))
     con.commit()
+    E.build_wallet_market(con)
     B.G.clear()
     B.G.update(B.load_context(con, [1], "spreads"))
     res = B.run_pooldef(((1, "pnl", "all", 50), ("train", "valid", "holdout"), (1.0,), (None,), (2,), (0,), (1,),

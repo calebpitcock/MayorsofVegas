@@ -25,12 +25,18 @@ LEAGUES = {
     "cfb": {"series_ids": [12756, 10210], "sport": "football"},     # current, cfb-2025
 }
 MARKET_TYPES = ("moneyline", "spreads", "totals")   # game winner, point spread, over/under
-# Spreads/totals come as ~30 lines per game; most are empty. Only download lines with at least this much
-# total traded (keeps 99% of the money). Only decides what is downloaded, never which side is bet.
+# Spreads/totals come as ~30 lines per game; most are empty. DOWNLOAD filter only: closed lines with at least
+# this much FINAL volume were downloaded. Final volume includes in-game trading, so it must never decide which
+# lines the backtest uses (that would leak the game: audit 2026-12-14). Final volume >= pre-game taker volume
+# (checked on 1,500 lines, 1 exception), so every line that passes the rule below was downloaded.
 MIN_LINE_VOLUME = {"moneyline": 0, "spreads": 2000, "totals": 2000}
-# SQL form of the same minimum (used by the ranking table and the backtest so both see the same lines)
-MIN_VOLUME_SQL = ("COALESCE(m.volume, 0) >= CASE m.market_type "
-                  + " ".join(f"WHEN '{t}' THEN {v}" for t, v in MIN_LINE_VOLUME.items()) + " ELSE 0 END")
+# Which spread/total lines count (rankings, backtest, tracker): only lines where at least this much was traded
+# (taker price x size) BEFORE the game, and only from the moment that amount was reached (t_liq). See pmc/lines.py.
+LINE_MIN_PRESTART_USD = 2000
+LINE_MIN_CLOSE_AFTER_START_SEC = 3600   # data check: a line that closed <1h after "start" has a wrong start time
+# SQL: market m counts (game winner: always; spreads/totals: line_liquidity.ok)
+LINE_OK_SQL = ("(m.market_type = 'moneyline' OR m.condition_id IN "
+               "(SELECT condition_id FROM line_liquidity WHERE ok = 1))")
 RANK_ON = ("moneyline", "spreads", "totals", "any")   # expert rankings per bet type; 'any' = all types combined
 
 # Rate limiting: published limits are 300 req/10s for /v2/trades, 500/10s for /events.
@@ -67,7 +73,13 @@ PRICE_BANDS = (None, (0.10, 0.90))
 STAKE = 100.0
 TRACK_TZ = "America/New_York"  # what "today" means for the tracker; user is on Eastern time (2026-12-14)
 MAX_PRICE_AGE_SEC = 6 * 3600      # skip pick if no aggressor trade on our side in last 6h
+MAX_PRICE_AGE_SEC_LINES = 15 * 60 # spreads/totals are thinner: an hours-old price is not a price you could get
 EXTRA_SLIPPAGE = 0.0              # added on top of the observed taker price (sensitivity knob)
+
+
+def price_age(mtype):
+    return MAX_PRICE_AGE_SEC if mtype == "moneyline" else MAX_PRICE_AGE_SEC_LINES
+
 
 # Taker fee history for sports, from docs.polymarket.com/changelog (fee = C*rate*p*(1-p)).
 # (start_epoch_utc, rate, leagues or None=all sports)

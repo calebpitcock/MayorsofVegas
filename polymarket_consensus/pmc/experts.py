@@ -14,6 +14,7 @@ import pandas as pd
 from . import config as C
 from .core import ranking_window
 from .db import connect
+from .lines import build_line_liquidity
 from .timeutil import add_months, month_start, month_label
 
 WM_SQL = """
@@ -45,7 +46,8 @@ CREATE INDEX ix_wm_closed ON wallet_market(closed_time);
 
 
 def build_wallet_market(con):
-    con.executescript(WM_SQL.replace("{minvol}", C.MIN_VOLUME_SQL))
+    build_line_liquidity(con)       # which spread/total lines count (pre-game trading only)
+    con.executescript(WM_SQL.replace("{minvol}", C.LINE_OK_SQL))
     con.commit()
 
 
