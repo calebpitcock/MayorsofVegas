@@ -165,6 +165,40 @@ def verdict(h, base):
             f"this way doesn't beat the market.")
 
 
+def top_bettors_html(con, X, score, n=25):
+    """Current month's expert list (same rolling rule as the backtest) with plain stats."""
+    from .experts import load_wm, wallet_stats
+    from .timeutil import add_months as am, month_start as ms_
+    row = con.execute("SELECT MAX(month) FROM pools WHERE lookback=?", (X,)).fetchone()
+    if not row or row[0] is None:
+        return ""
+    m = row[0]
+    wal = [w for (w,) in con.execute("""SELECT wallet FROM pools WHERE month=? AND lookback=? AND score=?
+            AND scope='all' ORDER BY rank LIMIT ?""", (m, X, score, n))]
+    wm = load_wm(con)
+    lo = am(m, -X)
+    w = wm[(wm.closed_time >= lo) & (wm.closed_time < m) & (wm.game_start < m) & wm.wallet.isin(wal)]
+    st = wallet_stats(w)
+    # win rate = share of markets where the wallet's final net side won
+    net = (w.buy0 - w.sell0) - (w.buy1 - w.sell1)
+    won = ((net > 0) & (w.payout0 == 1)) | ((net < 0) & (w.payout1 == 1))
+    wr = won.groupby(w.wallet).sum() / (net != 0).groupby(w.wallet).sum().replace(0, float("nan"))
+    lg = w.groupby(["wallet", "league"]).size().unstack(fill_value=0)
+    rows = []
+    for i, wa in enumerate(wal, 1):
+        if wa not in st.index:
+            continue
+        r = st.loc[wa]
+        main = lg.loc[wa].idxmax().upper() if wa in lg.index else ""
+        rows.append(f"<tr><td>{i}</td><td><a href='https://polymarket.com/profile/{esc(wa)}'>{esc(wa[:6])}…{esc(wa[-4:])}</a></td>"
+                    f"<td>{int(r.n_markets)}</td><td>{esc(main)}</td><td>{money(r.pnl)}</td><td>{pct(r.roi)}</td>"
+                    f"<td>{pct(wr.get(wa))}</td><td>{money(r.median_bet)}</td></tr>")
+    return (f"<section><h2>Top {n} bettors right now</h2><p>Ranked by {esc(score)} on games that finished in the "
+            f"{X} months before {d(m)} (bots and market makers removed). This is the list the model would follow "
+            f"this month.</p><table><tr><th>#</th><th>Wallet</th><th>Games</th><th>Mostly</th><th>Profit</th>"
+            f"<th>ROI</th><th>Win rate</th><th>Typical bet</th></tr>{''.join(rows)}</table></section>")
+
+
 def build():
     C.REPORT_DIR.mkdir(exist_ok=True)
     con = connect()
@@ -293,11 +327,20 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
         A("<section><h2>ROI vs. number of agreeing experts (K)</h2><p>All other settings fixed at the final choice. "
           "Points with fewer than 10 picks are hidden. A real effect should rise (or hold) with K in every period, "
           "not just in train.</p>" + line_chart(series, "K (experts agreeing)", "ROI", lambda v: f"{v:.0f}", pct, int_x=True) + "</section>")
-        trows = "".join(f"<tr><td>{k}</td>" + "".join(
-            f"<td>{v[sp].get('picks', 0)}</td><td>{pct(v[sp].get('roi'))}</td>" for sp in ("train", "valid", "holdout"))
-            + "</tr>" for k, v in sorted(hold["roi_vs_k"].items(), key=lambda kv: int(kv[0])))
-        A("<details><summary>Table view</summary><table><tr><th>K</th><th>Train picks</th><th>Train ROI</th>"
-          f"<th>Valid picks</th><th>Valid ROI</th><th>Holdout picks</th><th>Holdout ROI</th></tr>{trows}</table></details>")
+        A("<h3>How often they agree, and how often they're right</h3><p>For each K: how many games had at least K "
+          "of these experts on one side (and the opposition limit met), how often that side won, and what the market "
+          "price said it should win. Being right more often than the price implies is the edge; being right a lot on "
+          "heavy favourites is not.</p><table><tr><th>K</th><th>Period</th><th>Games</th><th>Won</th>"
+          "<th>Price implied</th><th>Won − implied</th><th>ROI after fees</th></tr>")
+        for k, v in sorted(hold["roi_vs_k"].items(), key=lambda kv: int(kv[0])):
+            for sp in ("train", "valid", "holdout"):
+                s = v[sp]
+                if not s.get("picks"):
+                    continue
+                A(f"<tr><td>{k}</td><td>{sp}</td><td>{s['picks']}</td><td>{pct(s['win_rate'])}</td>"
+                  f"<td>{pct(s['avg_price'])}</td><td>{100 * (s['win_rate'] - s['avg_price']):+.1f} pts</td>"
+                  f"<td>{pct(s['roi'])}</td></tr>")
+        A("</table>")
 
         # ---- by sport
         A("<section><h2>Results by league (final settings)</h2><table><tr><th>League</th><th>Period</th>"
@@ -309,6 +352,8 @@ paying the fee. Price band: {esc(p['band'])}.</p>""")
                       f"<td>{pct(s['avg_price'])}</td><td>{pct(s['roi'])}</td></tr>")
         A("</table></section>")
 
+    if hold:
+        A(top_bettors_html(con, int(hold["params"]["X"]), hold["params"]["score"]))
     # ---- assumptions & audit
     A(f"""<section><h2>Key assumptions</h2><ul>
 <li>Experts are re-picked every month using only games that had already finished. No hindsight.</li>

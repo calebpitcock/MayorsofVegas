@@ -94,7 +94,7 @@ def bot_flags(s):
 
 def rank(s, score):
     s = s[s.n_markets >= C.MIN_RESOLVED_MARKETS]
-    if score == "roi":
+    if score in ("roi", "edge"):     # ratio scores are meaningless on tiny capital
         s = s[s.buy_usd >= C.MIN_BUY_NOTIONAL_FOR_ROI]
     if score == "edge":
         s = s[s.n_edge >= C.MIN_RESOLVED_MARKETS]
