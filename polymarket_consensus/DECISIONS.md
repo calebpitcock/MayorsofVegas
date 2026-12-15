@@ -290,3 +290,8 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
 - Ran `python -m pmc.fade`. Both lists (sharps + highest return, top 200) on the same side, 5+ each: 100 games. Betting with them: −16.5%. Betting against them: +18.6%, but the range runs from −6% to +39%, so it includes zero.
 - The gain comes almost all from one period: train −1%, valid +39%, holdout −21% (6 games). At 7+ each: 18 games, +5.6%.
 - Decision: no fade rule. We found this pattern after slicing the data many ways, so it's a lead, not an edge. It can only become a paper track if the user asks.
+- 2026-12-15: user asked to add the fade track to the page. Added it as a paper-only experimental track called
+  `fade_moneyline`. When the sharps list and the highest-return list (top 200, 3 months) each have 5+ on the same
+  game winner, with at most 1 against in each, it bets the other team. Entry is 15 min after the later of the two
+  signals, at the live best ask. It uses those two lists, so it needs both of their tracks in experiments.json.
+  Its backtest numbers are rounded from pmc/fade.py. The real test is new games.

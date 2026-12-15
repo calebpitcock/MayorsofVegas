@@ -172,5 +172,38 @@
    "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
   },
   "added": "2026-12-15"
+ },
+ {
+  "id": "fade_moneyline",
+  "label": "Fade both lists \u00b7 5 agree",
+  "mtype": "moneyline",
+  "list": "fade",
+  "legs": [
+   "sharps_moneyline",
+   "roi_moneyline"
+  ],
+  "key": [
+   3,
+   "fade",
+   "all",
+   200,
+   0.5,
+   null,
+   5,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 100,
+   "roi": 0.186,
+   "win_rate": 0.62,
+   "ci": [
+    -0.06,
+    0.39
+   ],
+   "note": "exploratory (pmc/fade.py): found after many slices; train -1%, valid +39%, holdout -21% (6 games)"
+  },
+  "added": "2026-12-15"
  }
 ]

@@ -395,7 +395,8 @@ def experimental_section(con, exps, xpicks, now, tz):
     A = ["<section class='exp'><h2>🧪 Experimental tracks <span class='muted'>(not proven, kept separate)</span></h2>"
          "<p class='muted'>Testing your idea live: 7+ of a top-200 list agree, at most 1 on the other side, enter 15 min "
          "later. <b>Sharps</b> = bettors who consistently get better prices than where the line closes. <b>Highest "
-         "return</b> = best return % over the last 3 months. Backtests below use all past games and many settings "
+         "return</b> = best return % over the last 3 months. <b>Fade</b> = when 5+ of BOTH lists agree on a game "
+         "winner (at most 1 against in each), bet the other team. Backtests below use all past games and many settings "
          "were tried, so treat them as leads, not proof.</p><div class='types'>"]
     for x in exps:
         X, score, scope, N, y, w, K, M, dmin, band = x["key"]
@@ -411,10 +412,12 @@ def experimental_section(con, exps, xpicks, now, tz):
                  f"<b>{esc(x['label'])}</b></div><div class='trow'><span class='val sm'>{record_of(st)}</span>"
                  f"<span class='val sm {'pos' if tp > 0 else 'neg' if tp < 0 else ''}'>{fmt_money(tp) if st else '$0'}</span>"
                  f"<span class='val sm'>{fmt_pct(tp / (len(st) * C.STAKE)) if st else '—'}</span></div>")
+        fade = x.get("list") == "fade"
         for p in tod:
+            who = (f"fading {p['oppose']} top bettors on {esc(p['other_label'])}" if fade
+                   else f"{p['agree']} on it, {p['oppose']} against")
             A.append(f"<div class='xpick'>✅ <b>{take_text(p)}</b> <span class='muted'>· "
-                     f"{datetime.fromtimestamp(p['game_start'], tz):%-I:%M %p} · {p['agree']} on it, {p['oppose']} against"
-                     f"</span></div>")
+                     f"{datetime.fromtimestamp(p['game_start'], tz):%-I:%M %p} · {who}</span></div>")
         close = []
         for b in xb.get(x["id"], []):
             s = 0 if b["a0"] >= b["a1"] else 1
@@ -425,6 +428,8 @@ def experimental_section(con, exps, xpicks, now, tz):
         for on, vs, s, b in close[:3]:
             lab = b["l1"] if s else b["l0"]
             note = f"blocked: {vs} against" if vs > M else f"{K - on} more needed"
+            if fade:
+                lab = f"both lists on {lab} → fade = {b['l0'] if s else b['l1']}"
             A.append(f"<div class='muted'>{pips(min(on, K), K)} {on}/{K} {esc(lab)} · "
                      f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p} · {note}</div>")
         if not tod and not close:

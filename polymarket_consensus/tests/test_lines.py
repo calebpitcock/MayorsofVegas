@@ -222,3 +222,15 @@ def test_stricter_price_check_needs_a_trade_after_the_signal(tmp_path):
     res = B.run_pooldef(((1, "pnl", "all", 50), ("train", "valid", "holdout"), (1.0,), (None,), (2,), (0,), (1,),
                          (None,), 0.0, True))
     assert not res
+
+
+def test_fade_track_bets_the_other_side_only_when_both_lists_agree():
+    def ev(fire, quals, counts=(0, 0, 0, 0)):
+        return dict(cid="m", mt="moneyline", start=10_000, fire=fire, quals=quals, counts=counts)
+    qs = [("s1", 0, 0), ("s2", 0, 0), ("x", 1, 0)]          # sharps: 2 on side 0, 1 on side 1
+    qr = [("r1", 0, 0), ("s1", 0, 0)]                        # return: 2 on side 0 (s1 is in both lists)
+    f = T.fade_eval(ev((100, 0, 2, 1), qs, (2, 1, 2, 1)), ev((300, 0, 2, 0), qr, (2, 0, 2, 0)))
+    assert f["fire"] == (300, 1, 1, 3)                      # later signal, other side; 1 on our side, fading 3 (deduped)
+    assert f["counts"] == (2, 0, 2, 1)
+    assert T.fade_eval(ev((100, 0, 2, 1), qs), ev((300, 1, 2, 0), qr))["fire"] is None   # lists disagree
+    assert T.fade_eval(ev((100, 0, 2, 1), qs), ev(None, qr))["fire"] is None             # only one list fired

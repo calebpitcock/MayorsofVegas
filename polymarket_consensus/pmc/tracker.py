@@ -150,6 +150,8 @@ def experiment_pools(con, exps, months):
     out = {mo: {} for mo in months}
     pre = None
     for x in exps:
+        if x.get("list") == "fade":     # uses the lists of its two legs, no list of its own
+            continue
         X, score, scope, N = x["key"][:4]
         mt = x["mtype"]
         for mo in months:
@@ -327,6 +329,24 @@ def evaluate(con, cid, key, now, snap, mt, pool_key=None):
                 fire=first_fire(series, start, w_sec, k, mm) if series else None)
 
 
+def fade_eval(es, er):
+    """Fade track: when the sharps list and the highest-return list have both fired on the same side,
+    bet the OTHER side, timed from the later of the two signals (same as pmc/fade.py).
+    agree = experts on our side, oppose = the experts we are fading. Board counts show the closest of the two
+    lists (fewest agreeing, most opposing), so 'closest games' means both lists are near firing."""
+    fs, fr = es["fire"], er["fire"]
+    ev = dict(es)
+    ev["quals"] = list({x[0]: x for x in es["quals"] + er["quals"]}.values())
+    cs, cr = es["counts"], er["counts"]
+    ev["counts"] = (min(cs[0], cr[0]), min(cs[1], cr[1]), max(cs[2], cr[2]), max(cs[3], cr[3]))
+    ev["fire"] = None
+    if fs and fr and fs[1] == fr[1]:
+        s = fs[1]
+        n = counts_at(ev["quals"], ev["start"], None)
+        ev["fire"] = (max(fs[0], fr[0]), 1 - s, n[3 - s], n[2 + s])
+    return ev
+
+
 def per_game(evals):
     """One board entry per (game, bet type): the line that fired first, else the line with most agreement."""
     best = {}
@@ -432,8 +452,13 @@ def run(log_picks=True, day_end=None):
     con.execute("DROP TABLE IF EXISTS board_x")
     xboards = {}
     for x in exps:
-        ev = [e for e in (evaluate(con, cid, x["key"], now, snap, mt, pool_key=x["id"])
-                          for cid, _, _, mt in games if mt == x["mtype"]) if e]
+        if x.get("list") == "fade":
+            legs = [{e["cid"]: e for e in (evaluate(con, cid, x["key"], now, snap, mt, pool_key=pk)
+                                           for cid, _, _, mt in games if mt == x["mtype"]) if e} for pk in x["legs"]]
+            ev = [fade_eval(legs[0][c], legs[1][c]) for c in legs[0] if c in legs[1]]
+        else:
+            ev = [e for e in (evaluate(con, cid, x["key"], now, snap, mt, pool_key=x["id"])
+                              for cid, _, _, mt in games if mt == x["mtype"]) if e]
         xboards[x["id"]] = per_game(ev)
         write_board(con, xboards[x["id"]], now, "board_x", x["id"])
         new += log_rule_picks(con, x["id"], {x["mtype"]: x["key"]}, ev, tok, now, stale, log_picks)
