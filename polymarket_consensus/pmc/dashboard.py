@@ -29,7 +29,13 @@ XBOARD_SQL = (BOARD_SQL.replace("board (\n    condition_id TEXT PRIMARY KEY,", "
               .replace("updated_at INTEGER)", "updated_at INTEGER, note TEXT)"))
 PICK_FIELDS = ["track", "condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
                "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now",
-               "t_detected", "why"]
+               "t_detected", "why", "price_source"]
+
+
+def late(p):
+    """Picks added after the game (pmc.backfill) are marked so they can be told apart from live ones."""
+    return (" <span class='muted'>(added after the game)</span>"
+            if str(p.get("price_source") or "").startswith("backfill") else "")
 
 
 def esc(s):
@@ -361,7 +367,7 @@ def build(con, appr, now=None, stale=None, exps=None):
         for p in recent:
             A.append(f"<tr><td>{datetime.fromtimestamp(p['game_start'], tz):%b %-d}</td>"
                      f"<td><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
-                     f"{LEAGUE_ICON.get(p['league'], '')} {esc(p['label'])} <span class='muted'>· {esc(p['game'])}</span></td>"
+                     f"{LEAGUE_ICON.get(p['league'], '')} {esc(p['label'])} <span class='muted'>· {esc(p['game'])}</span>{late(p)}</td>"
                      f"<td>{p['entry_price'] * 100:.0f}¢</td><td>{chip(p)}</td></tr>")
         A.append("</table></section>")
 
@@ -456,6 +462,14 @@ def experimental_section(con, exps, xpicks, now, tz):
                      f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p} · {note}</div>")
         if not tod and not close:
             A.append("<div class='muted'>No game close yet.</div>")
+        past = sorted((p for p in st if datetime.fromtimestamp(p["game_start"], tz).date() < today),
+                      key=lambda p: -p["game_start"])
+        if past:
+            A.append("<div class='muted'><b>Recent:</b></div>")
+        for p in past[:4]:
+            A.append(f"<div class='muted'>{'✅' if result_of(p) == 'W' else '❌' if result_of(p) == 'L' else '↔'} "
+                     f"{esc(p['label'])} {fmt_money(p['pnl'])} · {datetime.fromtimestamp(p['game_start'], tz):%b %-d}"
+                     f"{late(p)}</div>")
         A.append(f"<div class='muted'>{esc(exp_txt)}</div></div>")
     A.append("</div></section>")
     return "".join(A)

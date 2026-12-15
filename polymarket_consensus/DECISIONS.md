@@ -307,3 +307,9 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
     qualifies after the lock is missed. Example: Dec 14, the Return list hit 7 on the Warriors at 7:29, after the
     7:07 lock, so the replay took the Grizzlies when the game was really a split.
   - New `why` column in paper_picks: sharps / return / fade / split.
+- 2026-12-15: the user asked for the page to include all picks and records. Added `python -m pmc.backfill <date>`:
+  it adds a past day's picks for every rule (main, single lists, your rule) that the hourly check missed.
+  Dec 14 got 13 picks: 3 main, 6 single-list and 4 your-rule.
+  Each added pick is priced at the last trade at the moment it would have been taken, marked
+  `price_source=backfill_last_trade`, and shown as "(added after the game)". These picks count in the
+  records, because the user wants the full picture.

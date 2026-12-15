@@ -73,7 +73,8 @@ yourself as well: `python -m pmc.tracker run` from this folder (it uses its own 
 that are paper-tracked with their own picks and record, shown in a separate section of the page. A track with `"list": "combo"` is
 "your rule": it reads two other tracks' lists (named in `legs`) per game. Only one list qualifies → take it; both
 on the same side → fade; opposite sides → no pick. It locks at the last hourly check before tip-off. `tracker today
---date YYYY-MM-DD` previews a later day without logging anything.
+--date YYYY-MM-DD` previews a later day without logging anything. `python -m pmc.backfill YYYY-MM-DD` adds a past day's
+picks that the hourly check missed (priced at the last trade, shown as "added after the game").
 
 **Rules of the game:** only games starting **today** in Eastern time; one pick per game per bet type; a pick
 locks in when it fires (later moves by top bettors are shown, not acted on); for spreads/totals, a line whose price
