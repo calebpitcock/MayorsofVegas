@@ -1,0 +1,466 @@
+{
+ "built_at": 1797343304,
+ "window_days": 30,
+ "min_volume_usd": 10000,
+ "board_read": 2000,
+ "checked": 400,
+ "qualified": 251,
+ "dropped": {
+  "bot": 12,
+  "few_trades": 60,
+  "low_volume": 77,
+  "error": 0
+ },
+ "wallets": [
+  {
+   "wallet": "0x4ed7f0b031c0e77bbcab8ee9dcf54e27d27ef283",
+   "name": "giddydeer0555",
+   "pnl": 407262.69,
+   "volume_usd": 82371.52,
+   "trades": 21,
+   "roi": 4.944217501819428,
+   "board_rank": 22
+  },
+  {
+   "wallet": "0xaf4d84e9e912ba86208bef165e23e587e5a677c6",
+   "name": "Molten-Brains",
+   "pnl": 54666.38,
+   "volume_usd": 17555.41,
+   "trades": 75,
+   "roi": 3.1139332036270964,
+   "board_rank": 160
+  },
+  {
+   "wallet": "0xe613b515bd46b1585a8b137a4d291d9b80bd540e",
+   "name": "Gucky-45",
+   "pnl": 44582.95,
+   "volume_usd": 16325.51,
+   "trades": 281,
+   "roi": 2.7308767035023758,
+   "board_rank": 196
+  },
+  {
+   "wallet": "0x176d0cf29ef34ab89945bba273768a9ebcf00477",
+   "name": "CHAMAAAA",
+   "pnl": 35681.83,
+   "volume_usd": 27057.98,
+   "trades": 65,
+   "roi": 1.3187173692563705,
+   "board_rank": 236
+  },
+  {
+   "wallet": "0x46ee4944d72cceaac9c19e08e0491cbad461ae61",
+   "name": "0x46ee4944d72cCeAAc9c19e08e0491cbAD461AE61-1774461767714",
+   "pnl": 66125.9,
+   "volume_usd": 54962.91,
+   "trades": 154,
+   "roi": 1.2031003211321987,
+   "board_rank": 140
+  },
+  {
+   "wallet": "0x53ecc53e7a69aad0e6dda60264cc2e363092df91",
+   "name": "0x53eCc53E7",
+   "pnl": 13470.26,
+   "volume_usd": 11272.33,
+   "trades": 115,
+   "roi": 1.1949844002880592,
+   "board_rank": 517
+  },
+  {
+   "wallet": "0x237ed451df8c2ac9fbcfc02b6bfa51124ac5c6d7",
+   "name": "crgmegeg",
+   "pnl": 188953.41,
+   "volume_usd": 180353.27,
+   "trades": 18,
+   "roi": 1.0476849784186544,
+   "board_rank": 54
+  },
+  {
+   "wallet": "0x59a2f70ef0fdf6e5d0f393e25c2c9523914d5014",
+   "name": "NeverGaveUp",
+   "pnl": 50162.3,
+   "volume_usd": 55845.17,
+   "trades": 42,
+   "roi": 0.8982388291270202,
+   "board_rank": 179
+  },
+  {
+   "wallet": "0x9ee8bbc36d378af72e5f6b8e2ea2eb67c05a89de",
+   "name": "gambamaster",
+   "pnl": 65156.98,
+   "volume_usd": 72859.85,
+   "trades": 22,
+   "roi": 0.8942782284922576,
+   "board_rank": 142
+  },
+  {
+   "wallet": "0xdbd6488fae6a2318f8737895a6a75dde22f34a3c",
+   "name": "0xdbd6488fae6a2318f8737895a6a75dde22f34a3c",
+   "pnl": 12390.39,
+   "volume_usd": 14299.61,
+   "trades": 170,
+   "roi": 0.8664846043933881,
+   "board_rank": 553
+  },
+  {
+   "wallet": "0x878d54931d8dd4e9ec25611e37ef82b7ae1385a5",
+   "name": "WanderingWombat",
+   "pnl": 9469.26,
+   "volume_usd": 11063.46,
+   "trades": 108,
+   "roi": 0.855904455139086,
+   "board_rank": 679
+  },
+  {
+   "wallet": "0xde4b10a86242738c058536146150c3a44a86eb27",
+   "name": "ep3c3w6vsbsf",
+   "pnl": 11582.02,
+   "volume_usd": 14250.0,
+   "trades": 10,
+   "roi": 0.812773484389234,
+   "board_rank": 588
+  },
+  {
+   "wallet": "0x4d9c68622424e67e3151f50ef034a3893f2b8824",
+   "name": "whalesticks",
+   "pnl": 16083.65,
+   "volume_usd": 20037.69,
+   "trades": 127,
+   "roi": 0.8026695274675787,
+   "board_rank": 453
+  },
+  {
+   "wallet": "0xd776f0a066fd3014ecfac89cfd414440982bffeb",
+   "name": "bomber",
+   "pnl": 157204.88,
+   "volume_usd": 199608.13,
+   "trades": 1645,
+   "roi": 0.7875675120804948,
+   "board_rank": 62
+  },
+  {
+   "wallet": "0x43e68d761527cf4bb807486dffb270adb2f37bf6",
+   "name": "german5558",
+   "pnl": 15697.54,
+   "volume_usd": 20090.66,
+   "trades": 104,
+   "roi": 0.7813350760784505,
+   "board_rank": 460
+  },
+  {
+   "wallet": "0x04e5c9d48c4c8f2fbb1bfaf7f11a434415635ce5",
+   "name": "poixxi",
+   "pnl": 12901.99,
+   "volume_usd": 16550.0,
+   "trades": 11,
+   "roi": 0.7795763769150216,
+   "board_rank": 538
+  },
+  {
+   "wallet": "0x88c5b79ecf65c29fdaa714e8fafd4f133f246ce2",
+   "name": "bijiben2",
+   "pnl": 15254.82,
+   "volume_usd": 19608.91,
+   "trades": 11,
+   "roi": 0.777953204825542,
+   "board_rank": 467
+  },
+  {
+   "wallet": "0xb14d2301f9efb07805f82c7348c1f38721395b38",
+   "name": "0xb14d2301f9efb07805f82c7348c1f38721395b38",
+   "pnl": 217557.63,
+   "volume_usd": 287791.6,
+   "trades": 92,
+   "roi": 0.7559554628857631,
+   "board_rank": 48
+  },
+  {
+   "wallet": "0xe010b2e152faaeda44491fd0a115326b90c51d0e",
+   "name": "roeiadut21",
+   "pnl": 26875.74,
+   "volume_usd": 35735.95,
+   "trades": 42,
+   "roi": 0.7520645459248869,
+   "board_rank": 298
+  },
+  {
+   "wallet": "0xe2fbfe16b05930e5ddc0f93e2f8647c7faa02151",
+   "name": "0xe2fbfe16b05930e5ddc0f93e2f8647c7faa02151",
+   "pnl": 16626.74,
+   "volume_usd": 24150.65,
+   "trades": 37,
+   "roi": 0.6884594887654399,
+   "board_rank": 433
+  },
+  {
+   "wallet": "0x2cff41636fe21fad120fed603d54d4fdd96259db",
+   "name": "ThisAgain",
+   "pnl": 100476.02,
+   "volume_usd": 148462.09,
+   "trades": 144,
+   "roi": 0.6767789454463409,
+   "board_rank": 91
+  },
+  {
+   "wallet": "0xaefbf89f6af4f82e80ca5df776c16f0f10696a8f",
+   "name": "keytony",
+   "pnl": 7335.85,
+   "volume_usd": 11291.38,
+   "trades": 44,
+   "roi": 0.6496852912460593,
+   "board_rank": 803
+  },
+  {
+   "wallet": "0x0344896d59107875ba42439553d94554aef3a65e",
+   "name": "DonnieBaby",
+   "pnl": 22561.71,
+   "volume_usd": 35000.0,
+   "trades": 20,
+   "roi": 0.6446201444089616,
+   "board_rank": 347
+  },
+  {
+   "wallet": "0x6bfbba9d9b088cd5e17a2e0ce24df6e7970002c9",
+   "name": "bettingbettor",
+   "pnl": 117086.05,
+   "volume_usd": 184646.09,
+   "trades": 33,
+   "roi": 0.6341106120845228,
+   "board_rank": 78
+  },
+  {
+   "wallet": "0x5d47b49c4edb1ad4ec3343ad6557c6c0cff5d0a2",
+   "name": "Gloobera",
+   "pnl": 10740.55,
+   "volume_usd": 17066.63,
+   "trades": 53,
+   "roi": 0.6293303328572291,
+   "board_rank": 622
+  },
+  {
+   "wallet": "0xeba71ec9837968b4bfee79973c027653454b57d9",
+   "name": "BarryUniversity",
+   "pnl": 33742.39,
+   "volume_usd": 55360.04,
+   "trades": 246,
+   "roi": 0.6095079212253469,
+   "board_rank": 245
+  },
+  {
+   "wallet": "0x48b2388d57139e5dcb88cf02021ac2ed79b3e84f",
+   "name": "Matheobong",
+   "pnl": 224100.18,
+   "volume_usd": 374225.46,
+   "trades": 56,
+   "roi": 0.59883732505578,
+   "board_rank": 44
+  },
+  {
+   "wallet": "0xd81e5bc01e4a98d0af93d82dc2c542a4c0f9e3d0",
+   "name": "beet420",
+   "pnl": 18988.71,
+   "volume_usd": 31709.8,
+   "trades": 159,
+   "roi": 0.5988278255864359,
+   "board_rank": 389
+  },
+  {
+   "wallet": "0x498d2c229b37bf35116281bddbe484d7e1b6ddd4",
+   "name": "0x498d2C229B37bF35116281BdDbE484d7e1b6DdD.",
+   "pnl": 6181.98,
+   "volume_usd": 10425.89,
+   "trades": 68,
+   "roi": 0.5929455144922177,
+   "board_rank": 906
+  },
+  {
+   "wallet": "0x2386c11091a9b3b17fce7311d87537e8eb747b68",
+   "name": "jakobtb",
+   "pnl": 73418.48,
+   "volume_usd": 124890.17,
+   "trades": 161,
+   "roi": 0.5878643430530268,
+   "board_rank": 125
+  },
+  {
+   "wallet": "0x6eb744d27b04a6c611961124b52ffbdbf7c13cd4",
+   "name": "freee67thewhale",
+   "pnl": 36816.75,
+   "volume_usd": 63192.5,
+   "trades": 14,
+   "roi": 0.5826127258018184,
+   "board_rank": 230
+  },
+  {
+   "wallet": "0x11c3f285460d0bd4e6e8ab554cc8da87eaffc90d",
+   "name": "namasana",
+   "pnl": 53718.33,
+   "volume_usd": 93086.04,
+   "trades": 116,
+   "roi": 0.5770825494627512,
+   "board_rank": 166
+  },
+  {
+   "wallet": "0xfa48d90bc96d2bc3c0f986f929372d4d7fc482d6",
+   "name": "lulala2",
+   "pnl": 9295.93,
+   "volume_usd": 16116.73,
+   "trades": 23,
+   "roi": 0.5767878875998278,
+   "board_rank": 691
+  },
+  {
+   "wallet": "0x018d6c652ca2f1d428a1186faafcf03b537eac8a",
+   "name": "GetsOnBase",
+   "pnl": 1104346.76,
+   "volume_usd": 1917050.86,
+   "trades": 2040,
+   "roi": 0.5760654451977454,
+   "board_rank": 6
+  },
+  {
+   "wallet": "0xb5498e3b1addf42678aa9fca001bccd83fa4e354",
+   "name": "abhe",
+   "pnl": 25588.95,
+   "volume_usd": 45748.2,
+   "trades": 50,
+   "roi": 0.5593432116089216,
+   "board_rank": 312
+  },
+  {
+   "wallet": "0x3835957ad7188313391213e8647baaf4a2ed3493",
+   "name": "btna",
+   "pnl": 5899.79,
+   "volume_usd": 10883.47,
+   "trades": 49,
+   "roi": 0.5420878744338256,
+   "board_rank": 936
+  },
+  {
+   "wallet": "0x4d39d56bbecfdf89d642ed117cce12f46f2dc90a",
+   "name": "0x4d39D56bbecfDF89d642eD117cCE12F46f2dc90a-1762683374517",
+   "pnl": 13722.42,
+   "volume_usd": 25526.74,
+   "trades": 431,
+   "roi": 0.5375704242440517,
+   "board_rank": 506
+  },
+  {
+   "wallet": "0xbb0bd109b9f0c2a59b8819c466f064cf65ab3790",
+   "name": "sunnyboy",
+   "pnl": 9516.86,
+   "volume_usd": 17720.42,
+   "trades": 330,
+   "roi": 0.5370563031779484,
+   "board_rank": 674
+  },
+  {
+   "wallet": "0x4ce44a7f87febdfb49c605d9351afdf2e600da37",
+   "name": "Hearts2Jiwoo10",
+   "pnl": 5776.67,
+   "volume_usd": 10909.89,
+   "trades": 147,
+   "roi": 0.5294895724896206,
+   "board_rank": 951
+  },
+  {
+   "wallet": "0x6f0ebea3c2e777699519ee128faaa07a9d0b2ee5",
+   "name": "CongoleseBorat",
+   "pnl": 79145.12,
+   "volume_usd": 152526.35,
+   "trades": 99,
+   "roi": 0.5188947636924577,
+   "board_rank": 117
+  },
+  {
+   "wallet": "0x530b757cc726306127d834916442d2b117f8a8ab",
+   "name": "quirkytapir4758",
+   "pnl": 86286.48,
+   "volume_usd": 167402.23,
+   "trades": 114,
+   "roi": 0.5154440557860341,
+   "board_rank": 104
+  },
+  {
+   "wallet": "0xa45fd80cebd05390a9155c7f61b8b7b91890d6cb",
+   "name": "pykue",
+   "pnl": 17191.73,
+   "volume_usd": 33508.28,
+   "trades": 34,
+   "roi": 0.5130592641466832,
+   "board_rank": 419
+  },
+  {
+   "wallet": "0x38337de21ff0bb0a11a40761507d51e318d633d1",
+   "name": "SineNooneEI",
+   "pnl": 226875.84,
+   "volume_usd": 445746.17,
+   "trades": 161,
+   "roi": 0.5089799091611709,
+   "board_rank": 43
+  },
+  {
+   "wallet": "0xa4e1c7edd72e5a4a180c5b22d9806daa48acd80b",
+   "name": "6cellardoor",
+   "pnl": 18022.88,
+   "volume_usd": 35441.85,
+   "trades": 28,
+   "roi": 0.5085198996148547,
+   "board_rank": 408
+  },
+  {
+   "wallet": "0xac61f71c8350feae412dc735fbc650b4b650e79d",
+   "name": "dappercondor5131",
+   "pnl": 66189.91,
+   "volume_usd": 130943.24,
+   "trades": 43,
+   "roi": 0.5054854805854372,
+   "board_rank": 139
+  },
+  {
+   "wallet": "0x2112103a575ebfc82e352e875ce22544fc12b871",
+   "name": "Kim6975",
+   "pnl": 274911.15,
+   "volume_usd": 549358.12,
+   "trades": 812,
+   "roi": 0.5004224820969527,
+   "board_rank": 34
+  },
+  {
+   "wallet": "0xffb5ecf270bf59b4a006afbc476091fe0d9f7d34",
+   "name": "RutionM",
+   "pnl": 13923.82,
+   "volume_usd": 27981.05,
+   "trades": 42,
+   "roi": 0.4976160129034404,
+   "board_rank": 502
+  },
+  {
+   "wallet": "0xf4fbb4b2a469f6db340af2de1899631d65b27481",
+   "name": "KLccKris",
+   "pnl": 5310.92,
+   "volume_usd": 10746.42,
+   "trades": 21,
+   "roi": 0.4942037146309695,
+   "board_rank": 999
+  },
+  {
+   "wallet": "0x1a87c403ca6ead09226e3e81a2da2e370c134e00",
+   "name": "CrazyNine",
+   "pnl": 45953.81,
+   "volume_usd": 93129.34,
+   "trades": 239,
+   "roi": 0.4934407048141783,
+   "board_rank": 190
+  },
+  {
+   "wallet": "0xe2efa5676a4ec3a78bd7b20ec6bf7feb0ec65a1c",
+   "name": "samostan1990",
+   "pnl": 12734.89,
+   "volume_usd": 26008.06,
+   "trades": 61,
+   "roi": 0.4896515663590953,
+   "board_rank": 542
+  }
+ ]
+}
