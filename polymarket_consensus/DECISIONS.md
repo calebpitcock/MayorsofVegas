@@ -224,3 +224,9 @@ and be positive in ≥ 7 of 11 months):
 **Test 3, cost of following late:** the price barely moves after a signal (≤ 0.3¢ on average, either direction,
 up to 60 min). So the experts' edge is not mainly "getting in first"; following later costs little. Fewer picks
 qualify with longer waits (lines get thin or the game starts).
+- **Over/under picks from the CLV-ranked top 200 (pre-registered follow-up), monthly re-pick, 3-month window:
+  123 picks, ROI +11.6% (95% range −6% to +30%) → FAIL** (range includes zero), though the best result of any
+  test so far. 6-month window: 76 picks, −3.9%. Not the pass/fail, for reference: the old over/under rule's settings
+  with CLV-ranked bettors gave train +7.6% (125), validation +25.0% (97), holdout −16.1% (86).
+- Takeaway: price-quality ("sharp") bettors in over/unders show lasting skill, but their agreement picks don't yet
+  clear the bar. No rule added to the tracker.
