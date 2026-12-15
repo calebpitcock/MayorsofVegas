@@ -285,3 +285,8 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   sharps mostly took the underdog.
 - When both lists agreed, the shared side did NOT do well: game winner ROI −18% (5+, 101 games), −25% (7+, 18).
 - Small samples and many comparisons; leads only. No rule changed.
+
+## 2026-12-15 — Fade check (bet against both lists when they agree on a game winner)
+- Ran `python -m pmc.fade`. Both lists (sharps + highest return, top 200) on the same side, 5+ each: 100 games. Betting with them: −16.5%. Betting against them: +18.6%, but the range runs from −6% to +39%, so it includes zero.
+- The gain comes almost all from one period: train −1%, valid +39%, holdout −21% (6 games). At 7+ each: 18 games, +5.6%.
+- Decision: no fade rule. We found this pattern after slicing the data many ways, so it's a lead, not an edge. It can only become a paper track if the user asks.
