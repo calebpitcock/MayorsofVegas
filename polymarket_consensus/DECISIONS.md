@@ -264,3 +264,14 @@ same settings (≥ 0.5× usual bet, any open time, 15-min wait), all games inclu
   tried): sharps game winner +15.9% (365 picks); return game winner −10.4% (83); sharps spread −4.0% (241); return
   spread −16.2% (166); sharps O/U +2.7% (244); return O/U +6.7% (181).
 - First run (Dec 14, 8:20 PM ET): no picks. Closest: game winner Knicks, 7 sharps on it but 4 against (blocked).
+
+## 2026-12-15 — tracker bug lost live picks on Dec 14; fixed
+
+- The picks page crashed whenever today had a pick (`t_detected` not loaded), so the hourly runs at ~7:12 and
+  ~8:12 PM ET saved nothing. Main-rule signals that fired: Warriors (6:48 PM, game 8:00) — **missed**, not
+  backfilled (no live price was recorded); Hawks (6:54 PM, game 9:00) — **logged by a manual run at 8:26 PM at 49¢**;
+  Raptors (6:58 PM, game 7:00) and Over 212.5 Nets–Pistons (6:20 PM, game 7:00) fired too close to the start for an
+  hourly check to catch anyway. Fixed, with a regression test that builds the page with real picks.
+- Experimental tracks started ~8:20 PM; earlier signals today (sharps Grizzlies, sharps Steelers, sharps Over 211.5
+  Nets–Pistons, return Warriors, return Under 212.5 Wizards–Celtics, return Under 38.5 Steelers–Jaguars) were before
+  they existed and are not counted.
