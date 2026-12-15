@@ -224,13 +224,60 @@ def test_stricter_price_check_needs_a_trade_after_the_signal(tmp_path):
     assert not res
 
 
-def test_fade_track_bets_the_other_side_only_when_both_lists_agree():
-    def ev(fire, quals, counts=(0, 0, 0, 0)):
-        return dict(cid="m", mt="moneyline", start=10_000, fire=fire, quals=quals, counts=counts)
-    qs = [("s1", 0, 0), ("s2", 0, 0), ("x", 1, 0)]          # sharps: 2 on side 0, 1 on side 1
-    qr = [("r1", 0, 0), ("s1", 0, 0)]                        # return: 2 on side 0 (s1 is in both lists)
-    f = T.fade_eval(ev((100, 0, 2, 1), qs, (2, 1, 2, 1)), ev((300, 0, 2, 0), qr, (2, 0, 2, 0)))
-    assert f["fire"] == (300, 1, 1, 3)                      # later signal, other side; 1 on our side, fading 3 (deduped)
-    assert f["counts"] == (2, 0, 2, 1)
-    assert T.fade_eval(ev((100, 0, 2, 1), qs), ev((300, 1, 2, 0), qr))["fire"] is None   # lists disagree
-    assert T.fade_eval(ev((100, 0, 2, 1), qs), ev(None, qr))["fire"] is None             # only one list fired
+def test_your_rule_one_list_takes_both_fade_split_skips():
+    def ev(cid, fire, quals, counts=(0, 0, 0, 0), names=("over", "under")):
+        return dict(cid=cid, mt="totals", event="g", start=10_000, fire=fire, quals=quals, counts=counts,
+                    labels=[n.title() for n in names], names=list(names))
+    qs = [("s1", 0, 0), ("s2", 0, 0), ("x", 1, 0)]          # sharps: 2 on Over, 1 on Under
+    qr = [("r1", 0, 0), ("s1", 0, 0)]                        # return: 2 on Over (s1 is in both lists)
+    f = T.combo_eval([ev("l1", (100, 0, 2, 1), qs)], [ev("l1", (300, 0, 2, 0), qr)])
+    assert f["why"] == "fade" and f["fire"] == (300, 1, 1, 3)   # later signal, other side; fading 3 (deduped)
+    # different lines of the same game, both on Over -> still a fade, on the line that qualified second
+    f = T.combo_eval([ev("l1", (100, 0, 2, 1), qs), ev("l2", None, [])], [ev("l1", None, []), ev("l2", (300, 0, 2, 0), qr)])
+    assert f["why"] == "fade" and f["cid"] == "l2" and f["fire"][1] == 1
+    # Over on one line vs Under on another line -> split, no pick
+    f = T.combo_eval([ev("l1", (100, 0, 2, 1), qs)], [ev("l2", (300, 1, 2, 0), qr)])
+    assert f["why"] == "split" and f["fire"][0] == 300
+    # same team "a" even when the outcome order differs between lines -> fade, take "b" on the later line
+    f = T.combo_eval([ev("l1", (100, 0, 2, 0), qs, names=("a", "b"))], [ev("l2", (200, 1, 2, 0), qr, names=("b", "a"))])
+    assert f["why"] == "fade" and f["cid"] == "l2" and f["names"][f["fire"][1]] == "b"
+    f = T.combo_eval([ev("l1", None, qs)], [ev("l1", (300, 1, 2, 0), qr)])
+    assert f["why"] == "return" and f["fire"] == (300, 1, 2, 0)
+    assert T.combo_eval([ev("l1", None, qs)], [ev("l1", None, qr)])["fire"] is None
+
+
+def test_tracker_your_rule_decides_near_tipoff(tmp_path, monkeypatch):
+    now = int(time.time())
+    month = __import__("pmc.timeutil", fromlist=["month_start"]).month_start(now)
+    con = connect(tmp_path / "live.sqlite")
+    games = {"one": (now + 1800, {"a": 0, "b": 0}), "both": (now + 1800, {"a": 0, "b": 0, "c": 0, "d": 0}),
+             "split": (now + 1800, {"a": 0, "b": 0, "c": 1, "d": 1}), "later": (now + 3 * 3600, {"a": 0, "b": 0})}
+    for cid, (start, pos) in games.items():
+        add_market(con, cid, start, None, 0.5, event=cid)
+        con.execute("UPDATE markets SET payout0=NULL, payout1=NULL, closed=0, outcomes='[\"A\",\"B\"]', "
+                    "question='A vs. B' WHERE condition_id=?", (cid,))
+        for w, side in pos.items():
+            trade(con, cid, w, side, "BUY", 0.5, 100, now - 3600)
+    con.commit()
+    state = tmp_path / "state"
+    state.mkdir()
+    key = [1, "x", "all", 50, 1.0, None, 2, 0, 1, None]
+    exps = [dict(id="mine", label="Your rule", mtype="moneyline", list="combo", legs=["sh", "rt"], key=key),
+            dict(id="sh", label="Sharps", mtype="moneyline", list="sharps", key=key),
+            dict(id="rt", label="Return", mtype="moneyline", list="roi", key=key)]
+    json.dump(exps, open(state / "experiments.json", "w"))
+    pools = {"sh": dict(pool={"all": ["a", "b"]}, med={w: 10 for w in "ab"}),
+             "rt": dict(pool={"all": ["c", "d"]}, med={w: 10 for w in "cd"})}
+    json.dump(dict(built_at=now, months={str(month): pools}), open(state / "experts.json", "w"))
+    for k, v in dict(STATE=state, PICKS_CSV=state / "paper_picks.csv", SNAPSHOT=state / "experts.json",
+                     EXPERIMENTS=state / "experiments.json").items():
+        monkeypatch.setattr(T, k, v)
+    monkeypatch.setattr(T, "connect", lambda path=None: con)
+    monkeypatch.setattr(T, "refresh", lambda con, now, types, day_end=None: [(c, c + "0", c + "1", "moneyline")
+                                                                              for c in games])
+    monkeypatch.setattr(T, "best_ask", lambda tok: 0.5)
+    monkeypatch.setattr(T.dashboard, "build", lambda *a, **k: None)
+    _, new, _, _, xb = T.run(log_picks=True)
+    mine = {(r["condition_id"], r["why"], r["status"], r["side"]) for r in new if r["track"] == "mine"}
+    assert mine == {("one", "sharps", "open", 0), ("both", "fade", "open", 1), ("split", "split", "skipped_split", 0)}
+    assert any(e["cid"] == "later" and e["fire"] for e in xb["mine"])     # fired, but not locked 3 h before tip-off

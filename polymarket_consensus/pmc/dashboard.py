@@ -25,10 +25,11 @@ BOARD_SQL = """CREATE TABLE IF NOT EXISTS board (
     condition_id TEXT PRIMARY KEY, mtype TEXT, event_id TEXT, league TEXT, game TEXT, label0 TEXT, label1 TEXT,
     game_start INTEGER, a0 INTEGER, a1 INTEGER, n0 INTEGER, n1 INTEGER, fired_side INTEGER, t_fire INTEGER,
     updated_at INTEGER)"""
-XBOARD_SQL = BOARD_SQL.replace("board (\n    condition_id TEXT PRIMARY KEY,", "board_x (\n    track TEXT, condition_id TEXT,")
+XBOARD_SQL = (BOARD_SQL.replace("board (\n    condition_id TEXT PRIMARY KEY,", "board_x (\n    track TEXT, condition_id TEXT,")
+              .replace("updated_at INTEGER)", "updated_at INTEGER, note TEXT)"))
 PICK_FIELDS = ["track", "condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
                "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now",
-               "t_detected"]
+               "t_detected", "why"]
 
 
 def esc(s):
@@ -388,16 +389,18 @@ def experimental_section(con, exps, xpicks, now, tz):
     xb = {}
     if has:
         for r in con.execute("""SELECT track, condition_id, mtype, event_id, league, game, label0, label1, game_start,
-                a0, a1, n0, n1, fired_side FROM board_x WHERE game_start > ?""", (now,)):
+                a0, a1, n0, n1, fired_side, note FROM board_x WHERE game_start > ?""", (now,)):
             xb.setdefault(r[0], []).append(dict(zip(["track", "cid", "mt", "event", "league", "game", "l0", "l1",
-                                                      "start", "a0", "a1", "n0", "n1", "fired"], r)))
+                                                      "start", "a0", "a1", "n0", "n1", "fired", "note"], r)))
     today = datetime.fromtimestamp(now, tz).date()
     A = ["<section class='exp'><h2>🧪 Experimental tracks <span class='muted'>(not proven, kept separate)</span></h2>"
-         "<p class='muted'>Testing your idea live: 7+ of a top-200 list agree, at most 1 on the other side, enter 15 min "
-         "later. <b>Sharps</b> = bettors who consistently get better prices than where the line closes. <b>Highest "
-         "return</b> = best return % over the last 3 months. <b>Fade</b> = when 5+ of BOTH lists agree on a game "
-         "winner (at most 1 against in each), bet the other team. Backtests below use all past games and many settings "
-         "were tried, so treat them as leads, not proof.</p><div class='types'>"]
+         "<p class='muted'><b>Your rule</b> (all bet types): a list is \"on\" a side when 7+ of its top 200 agree with at "
+         "most 1 against. Only one list on → take that side. Both lists on the same side → fade it (take the other "
+         "side). Lists on opposite sides → no pick. Decided at the last hourly check before tip-off. "
+         "<b>Sharps</b> = bettors who consistently get better prices than where the line closes. <b>Highest "
+         "return</b> = best return % over the last 3 months. The single-list cards below show what each list "
+         "did on its own. Backtests use all past games and many settings were tried: leads, not proof.</p>"
+         "<div class='types'>"]
     for x in exps:
         X, score, scope, N, y, w, K, M, dmin, band = x["key"]
         mine = [p for p in xpicks if p["track"] == x["id"]]
@@ -412,12 +415,31 @@ def experimental_section(con, exps, xpicks, now, tz):
                  f"<b>{esc(x['label'])}</b></div><div class='trow'><span class='val sm'>{record_of(st)}</span>"
                  f"<span class='val sm {'pos' if tp > 0 else 'neg' if tp < 0 else ''}'>{fmt_money(tp) if st else '$0'}</span>"
                  f"<span class='val sm'>{fmt_pct(tp / (len(st) * C.STAKE)) if st else '—'}</span></div>")
-        fade = x.get("list") == "fade"
+        combo = x.get("list") == "combo"
+        if combo:
+            exp_txt = "Your own test: live results only."
         for p in tod:
-            who = (f"fading {p['oppose']} top bettors on {esc(p['other_label'])}" if fade
-                   else f"{p['agree']} on it, {p['oppose']} against")
-            A.append(f"<div class='xpick'>✅ <b>{take_text(p)}</b> <span class='muted'>· "
+            if p.get("why") == "fade":
+                who, ico = f"FADE: both lists on {esc(p['other_label'])} ({p['oppose']} bettors)", "🔄"
+            else:
+                who, ico = f"{p['agree']} on it, {p['oppose']} against", "✅"
+            if combo and p.get("why") in ("sharps", "return"):
+                who = f"{'Sharps' if p['why'] == 'sharps' else 'Return'} list: {who}"
+            A.append(f"<div class='xpick'>{ico} <b>{take_text(p)}</b> <span class='muted'>· "
                      f"{datetime.fromtimestamp(p['game_start'], tz):%-I:%M %p} · {who}</span></div>")
+        if combo:
+            for p in mine:
+                if p["status"] == "skipped_split" and datetime.fromtimestamp(p["game_start"], tz).date() >= today:
+                    A.append(f"<div class='muted'>🚫 No pick · {esc(p['game'])}: lists on opposite sides</div>")
+            done = {p["condition_id"] for p in mine}
+            for b in sorted(xb.get(x["id"], []), key=lambda b: b["start"]):
+                if b["fired"] is not None and b["cid"] not in done:
+                    why, txt = (b["note"] or "|").split("|", 1)
+                    lab = b["l1"] if b["fired"] else b["l0"]
+                    plan = ("no pick (split)" if why == "split" else f"fade → {lab}" if why == "fade"
+                            else f"take {lab}")
+                    A.append(f"<div class='muted'>⏳ {esc(b['game'])} {datetime.fromtimestamp(b['start'], tz):%-I:%M %p}"
+                             f": {esc(txt)} → {esc(plan)} (locks ~1 h before tip-off)</div>")
         close = []
         for b in xb.get(x["id"], []):
             s = 0 if b["a0"] >= b["a1"] else 1
@@ -428,8 +450,8 @@ def experimental_section(con, exps, xpicks, now, tz):
         for on, vs, s, b in close[:3]:
             lab = b["l1"] if s else b["l0"]
             note = f"blocked: {vs} against" if vs > M else f"{K - on} more needed"
-            if fade:
-                lab = f"both lists on {lab} → fade = {b['l0'] if s else b['l1']}"
+            if combo:
+                lab, note = (b["note"] or "|").split("|", 1)[1], "nobody at 7:1 yet"
             A.append(f"<div class='muted'>{pips(min(on, K), K)} {on}/{K} {esc(lab)} · "
                      f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p} · {note}</div>")
         if not tod and not close:

@@ -70,8 +70,9 @@ yourself as well: `python -m pmc.tracker run` from this folder (it uses its own 
 `tracker_state/paper_picks.csv` so the hourly job sees your picks.
 
 **Experimental tracks:** `tracker_state/experiments.json` lists extra rules (e.g. "7 of the top 200 sharps agree")
-that are paper-tracked with their own picks and record, shown in a separate section of the page. A track with `"list": "fade"` bets
-against two other tracks' lists (named in `legs`) when both fire on the same side. `tracker today
+that are paper-tracked with their own picks and record, shown in a separate section of the page. A track with `"list": "combo"` is
+"your rule": it reads two other tracks' lists (named in `legs`) per game. Only one list qualifies → take it; both
+on the same side → fade; opposite sides → no pick. It locks at the last hourly check before tip-off. `tracker today
 --date YYYY-MM-DD` previews a later day without logging anything.
 
 **Rules of the game:** only games starting **today** in Eastern time; one pick per game per bet type; a pick

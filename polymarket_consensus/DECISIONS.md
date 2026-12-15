@@ -295,3 +295,15 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   game winner, with at most 1 against in each, it bets the other team. Entry is 15 min after the later of the two
   signals, at the live best ask. It uses those two lists, so it needs both of their tracks in experiments.json.
   Its backtest numbers are rounded from pmc/fade.py. The real test is new games.
+- 2026-12-15: the user set their own rule, to track whatever the results ("my own test"). It replaces the 5+ fade
+  track. Track ids are `mine_<type>`, for game winner, spread and over/under. A list is "on" a side at 7+ agreeing
+  with at most 1 against (the sharps list and the highest-return list, each top 200).
+  - Only one list on → take that side. Both on the same side → fade (the other side). Opposite sides → no pick,
+    logged as `skipped_split`.
+  - The two lists are compared per game, not per line. The same team, Over or Under on different lines still
+    counts as the same side. A fade goes on the line of the list that qualified second.
+  - Why it locks at the last hourly check ≤65 min before tip-off: the second list can qualify hours after the
+    first, and a fade or split can only be judged once both have had their chance. The cost: a list that
+    qualifies after the lock is missed. Example: Dec 14, the Return list hit 7 on the Warriors at 7:29, after the
+    7:07 lock, so the replay took the Grizzlies when the game was really a split.
+  - New `why` column in paper_picks: sharps / return / fade / split.

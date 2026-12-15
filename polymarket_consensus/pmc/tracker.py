@@ -47,7 +47,8 @@ PICK_COLS = [("condition_id", "TEXT"), ("mtype", "TEXT"), ("event_id", "TEXT"), 
              ("entry_price", "REAL"), ("price_source", "TEXT"), ("fee_rate", "REAL"), ("agree", "INTEGER"),
              ("oppose", "INTEGER"), ("experts_agree", "TEXT"), ("experts_oppose", "TEXT"), ("status", "TEXT"),
              ("payout", "REAL"), ("pnl", "REAL"), ("settled_at", "INTEGER"), ("agree_now", "INTEGER"),
-             ("oppose_now", "INTEGER"), ("now_at", "INTEGER"), ("experts_month", "INTEGER"), ("track", "TEXT")]
+             ("oppose_now", "INTEGER"), ("now_at", "INTEGER"), ("experts_month", "INTEGER"), ("track", "TEXT"),
+             ("why", "TEXT")]
 NUM = {c: t for c, t in PICK_COLS if t in ("INTEGER", "REAL")}
 
 
@@ -150,7 +151,7 @@ def experiment_pools(con, exps, months):
     out = {mo: {} for mo in months}
     pre = None
     for x in exps:
-        if x.get("list") == "fade":     # uses the lists of its two legs, no list of its own
+        if x.get("list") == "combo":    # uses the lists of its two legs, no list of its own
             continue
         X, score, scope, N = x["key"][:4]
         mt = x["mtype"]
@@ -325,26 +326,66 @@ def evaluate(con, cid, key, now, snap, mt, pool_key=None):
     w_sec = None if w is None else w * 3600
     labs, game = labels(mt, row[2], row[3], row[7])
     return dict(cid=cid, mt=mt, league=lg, start=start, event=row[6], fees=(row[4], row[5]), labels=labs, game=game,
+                names=[str(n).strip().lower() for n in json.loads(row[3] or '["side 0","side 1"]')],
                 quals=quals, counts=counts_at(quals, start, w_sec),
                 fire=first_fire(series, start, w_sec, k, mm) if series else None)
 
 
-def fade_eval(es, er):
-    """Fade track: when the sharps list and the highest-return list have both fired on the same side,
-    bet the OTHER side, timed from the later of the two signals (same as pmc/fade.py).
-    agree = experts on our side, oppose = the experts we are fading. Board counts show the closest of the two
-    lists (fewest agreeing, most opposing), so 'closest games' means both lists are near firing."""
-    fs, fr = es["fire"], er["fire"]
-    ev = dict(es)
-    ev["quals"] = list({x[0]: x for x in es["quals"] + er["quals"]}.values())
-    cs, cr = es["counts"], er["counts"]
-    ev["counts"] = (min(cs[0], cr[0]), min(cs[1], cr[1]), max(cs[2], cr[2]), max(cs[3], cr[3]))
-    ev["fire"] = None
-    if fs and fr and fs[1] == fr[1]:
-        s = fs[1]
-        n = counts_at(ev["quals"], ev["start"], None)
-        ev["fire"] = (max(fs[0], fr[0]), 1 - s, n[3 - s], n[2 + s])
+DECIDE_SEC = 65 * 60     # "your rule" locks at the last hourly check before tip-off
+
+
+def list_text(ev, f, name):
+    if f:
+        return f"{name} {f[2]}–{f[3]} on {ev['labels'][f[1]]}"
+    a0, a1, n0, n1 = ev["counts"]
+    s = 0 if a0 >= a1 else 1
+    on, vs = (a1, n0) if s else (a0, n1)
+    return f"{name} {on}–{vs} on {ev['labels'][s]}" if on else f"{name}: nobody"
+
+
+def combo_eval(es_game, er_game):
+    """Your rule for ONE game and bet type, from the sharps list's lines (es_game) and the highest-return list's
+    lines (er_game), each list judged at its own K:M (7:1) on whichever line it fired first:
+    only one list qualifies -> take its side; both on the same side (same team / Over / Under, even on different
+    lines) -> fade: take the other side, on the line of the list that qualified second; opposite sides -> no pick
+    ('split'). Signal time = when that state was reached. agree = experts on our side; for a fade, oppose = the
+    experts we are fading (both lists, counted once)."""
+    def first(evs):
+        f = [e for e in evs if e["fire"]]
+        return min(f, key=lambda e: e["fire"][0]) if f else None
+    S, R = first(es_game), first(er_game)
+    show = max(es_game + er_game, key=lambda e: max(e["counts"][:2]))   # for the board when nothing fired
+    def nm(e):
+        return e["names"][e["fire"][1]]
+    def txt(e, evs, name):
+        return list_text(e, e["fire"], name) if e else list_text(max(evs, key=lambda e: max(e["counts"][:2])), None, name) if evs else f"{name}: nobody"
+    if S and R:
+        later = S if S["fire"][0] >= R["fire"][0] else R
+        ev, t = dict(later), max(S["fire"][0], R["fire"][0])
+        if nm(S) == nm(R):
+            faded = {w for e in (S, R) for w, sd, _ in e["quals"] if e["names"][sd] == nm(S)}
+            ours = {w for e in (S, R) for w, sd, _ in e["quals"] if e["names"][sd] != nm(S)}
+            ev["fire"], ev["why"] = (t, 1 - later["fire"][1], len(ours), len(faded)), "fade"
+        else:
+            ev["fire"], ev["why"] = (t,) + tuple(S["fire"][1:]), "split"
+            ev.update(cid=S["cid"], labels=S["labels"], quals=S["quals"], counts=S["counts"])
+    elif S or R:
+        ev = dict(S or R)
+        ev["why"] = "sharps" if S else "return"
+    else:
+        ev = dict(show)
+        ev["fire"], ev["why"] = None, None
+    ev["note"] = f"{ev['why'] or ''}|{txt(S, es_game, 'Sharps')} · {txt(R, er_game, 'Return')}"
     return ev
+
+
+def combo_games(es, er):
+    """Group both lists' line evaluations by game, then apply your rule per game."""
+    g = {}
+    for i, evs in enumerate((es, er)):
+        for e in evs:
+            g.setdefault((e["event"], e["mt"]), ([], []))[i].append(e)
+    return [combo_eval(a, b) for a, b in g.values()]
 
 
 def per_game(evals):
@@ -369,7 +410,7 @@ def write_board(con, board, now, table="board", track=None):
         row = (ev["cid"], ev["mt"], ev["event"], ev["league"], ev["game"], ev["labels"][0], ev["labels"][1],
                ev["start"], a0, a1, n0, n1, f[1] if f else None, f[0] if f else None, now)
         if track is not None:
-            row = (track,) + row
+            row = (track,) + row + (ev.get("note"),)
         con.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(row))})", row)
     con.commit()
 
@@ -389,7 +430,7 @@ def pick_record(ev, now, price, src, status, stale):
                 experts_month=stale or month_start(now))
 
 
-def log_rule_picks(con, track, keys, evals, tok, now, stale, log_picks):
+def log_rule_picks(con, track, keys, evals, tok, now, stale, log_picks, decide_before=None):
     """Log new picks of one track. keys: {bet type: rule key}. A game is locked for a bet type once it has a real
     (open or settled) pick. A line that fired but was skipped (price out of range, no seller) is logged once and
     never re-checked, but other lines of that game still can be picked - the same as the backtest."""
@@ -415,15 +456,20 @@ def log_rule_picks(con, track, keys, evals, tok, now, stale, log_picks):
         for ev in cands:                 # like the backtest: first line (signal order) buyable inside the price range
             if now < ev["fire"][0] + dmin * 60:
                 break                    # the rule's waiting time isn't over yet: next run
+            if decide_before and now < ev["start"] - decide_before:
+                break                    # your rule decides at the last check before tip-off
             price, src = None, None
             if now >= ev["start"]:
                 status = "skipped_started"
+            elif ev.get("why") == "split":
+                status = "skipped_split"
             else:
                 price, src = best_ask(tok[ev["cid"]][ev["fire"][1]]), "clob_best_ask"
                 status = ("skipped_no_price" if price is None else
                           "skipped_price_band" if band and not (band[0] <= price <= band[1]) else "open")
             rec = pick_record(ev, now, price, src, status, stale)
             rec["track"] = track
+            rec["why"] = ev.get("why")
             con.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})",
                         list(rec.values()))
             new.append(rec)
@@ -450,18 +496,19 @@ def run(log_picks=True, day_end=None):
     write_board(con, board, now)
     new = log_rule_picks(con, "main", {mt: a["key"] for mt, a in appr.items()}, evals, tok, now, stale, log_picks)
     con.execute("DROP TABLE IF EXISTS board_x")
-    xboards = {}
-    for x in exps:
-        if x.get("list") == "fade":
-            legs = [{e["cid"]: e for e in (evaluate(con, cid, x["key"], now, snap, mt, pool_key=pk)
-                                           for cid, _, _, mt in games if mt == x["mtype"]) if e} for pk in x["legs"]]
-            ev = [fade_eval(legs[0][c], legs[1][c]) for c in legs[0] if c in legs[1]]
+    xboards, xev = {}, {}
+    for x in sorted(exps, key=lambda x: x.get("list") == "combo"):   # single lists first: "your rule" uses them
+        combo = x.get("list") == "combo"
+        if combo:
+            ev = combo_games(xev[x["legs"][0]], xev[x["legs"][1]])
         else:
             ev = [e for e in (evaluate(con, cid, x["key"], now, snap, mt, pool_key=x["id"])
                               for cid, _, _, mt in games if mt == x["mtype"]) if e]
+        xev[x["id"]] = ev
         xboards[x["id"]] = per_game(ev)
         write_board(con, xboards[x["id"]], now, "board_x", x["id"])
-        new += log_rule_picks(con, x["id"], {x["mtype"]: x["key"]}, ev, tok, now, stale, log_picks)
+        new += log_rule_picks(con, x["id"], {x["mtype"]: x["key"]}, ev, tok, now, stale, log_picks,
+                              DECIDE_SEC if combo else None)
     for cid, track, side, price, fee in con.execute("""SELECT condition_id, track, side, entry_price, fee_rate
             FROM paper_picks WHERE status='open'""").fetchall():
         r = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (cid,)).fetchone()
