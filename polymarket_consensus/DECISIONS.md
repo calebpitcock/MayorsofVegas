@@ -251,3 +251,16 @@ same settings (≥ 0.5× usual bet, any open time, 15-min wait), all games inclu
 - Over/under, 7 agree: sharps +2.7% (244) vs profit +4.6% (216): no gain. Spreads: negative either way.
 - Many cells were looked at today, so no result here counts as proof. Best lead: game-winner sharps. Not added to the
   tracker without the user's OK.
+
+## 2026-12-15 — six experimental paper tracks (user request)
+
+- Added to the tracker, kept apart from the main rules (own picks and record; `track` column in paper_picks.csv;
+  config in `tracker_state/experiments.json`): for game winner, spread and over/under, two lists of top 200 bettors
+  (last 3 months, refreshed monthly by `tracker snapshot`): **Sharps** (price quality / CLV) and **Highest return**
+  (ROI). Rule: 7+ agree, at most 1 against, position ≥ 0.5× their usual bet, enter 15 min after the signal, no price
+  band, one pick per game per track. Reason: the user wants to test these ideas live; paper tracking is the only test
+  on games nobody has seen.
+- Backtest numbers shown on the page are exploratory (all games, incl. already-seen holdout weeks, many settings
+  tried): sharps game winner +15.9% (365 picks); return game winner −10.4% (83); sharps spread −4.0% (241); return
+  spread −16.2% (166); sharps O/U +2.7% (244); return O/U +6.7% (181).
+- First run (Dec 14, 8:20 PM ET): no picks. Closest: game winner Knicks, 7 sharps on it but 4 against (blocked).

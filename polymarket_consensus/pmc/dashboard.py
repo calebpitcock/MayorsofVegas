@@ -25,7 +25,8 @@ BOARD_SQL = """CREATE TABLE IF NOT EXISTS board (
     condition_id TEXT PRIMARY KEY, mtype TEXT, event_id TEXT, league TEXT, game TEXT, label0 TEXT, label1 TEXT,
     game_start INTEGER, a0 INTEGER, a1 INTEGER, n0 INTEGER, n1 INTEGER, fired_side INTEGER, t_fire INTEGER,
     updated_at INTEGER)"""
-PICK_FIELDS = ["condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
+XBOARD_SQL = BOARD_SQL.replace("board (\n    condition_id TEXT PRIMARY KEY,", "board_x (\n    track TEXT, condition_id TEXT,")
+PICK_FIELDS = ["track", "condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
                "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now"]
 
 
@@ -180,7 +181,7 @@ def record_of(ps):
     return f"{W}–{L}" + (f"–{P}" if P else "")
 
 
-def build(con, appr, now=None, stale=None):
+def build(con, appr, now=None, stale=None, exps=None):
     now = int(now or time.time())
     tz = ZoneInfo(C.TRACK_TZ)
     types = [t for t in TYPE_ORDER if t in appr]
@@ -194,6 +195,9 @@ def build(con, appr, now=None, stale=None):
         f"SELECT {sel} FROM paper_picks ORDER BY game_start")] if has else []
     for p in picks:
         p["mtype"] = p["mtype"] or "moneyline"
+        p["track"] = p["track"] or "main"
+    xpicks = [p for p in picks if p["track"] != "main"]
+    picks = [p for p in picks if p["track"] == "main"]
     settled = [p for p in picks if p["status"] == "settled"]
     logged = [p for p in picks if not (p["status"] or "").startswith("skipped")]
     board = [dict(zip(["cid", "mt", "event", "league", "game", "l0", "l1", "start", "a0", "a1", "n0", "n1", "fired",
@@ -253,6 +257,9 @@ def build(con, appr, now=None, stale=None):
                  + (f" Next game: {datetime.fromtimestamp(nxt_game, tz):%-I:%M %p} ET." if nxt_game else "")
                  + "</div></div>")
     A.append("</section>")
+
+    if exps:
+        A.append(experimental_section(con, exps, xpicks, now, tz))
 
     hot = []
     for b in board:
@@ -372,6 +379,58 @@ def build(con, appr, now=None, stale=None):
     out = C.REPORT_DIR / "picks.html"
     out.write_text(page)
     return out
+
+
+def experimental_section(con, exps, xpicks, now, tz):
+    """Experimental tracks: own picks and record, clearly separated from the main rules."""
+    has = con.execute("SELECT 1 FROM sqlite_master WHERE name='board_x'").fetchone()
+    xb = {}
+    if has:
+        for r in con.execute("""SELECT track, condition_id, mtype, event_id, league, game, label0, label1, game_start,
+                a0, a1, n0, n1, fired_side FROM board_x WHERE game_start > ?""", (now,)):
+            xb.setdefault(r[0], []).append(dict(zip(["track", "cid", "mt", "event", "league", "game", "l0", "l1",
+                                                      "start", "a0", "a1", "n0", "n1", "fired"], r)))
+    today = datetime.fromtimestamp(now, tz).date()
+    A = ["<section class='exp'><h2>🧪 Experimental tracks <span class='muted'>(not proven, kept separate)</span></h2>"
+         "<p class='muted'>Testing your idea live: 7+ of a top-200 list agree, at most 1 on the other side, enter 15 min "
+         "later. <b>Sharps</b> = bettors who consistently get better prices than where the line closes. <b>Highest "
+         "return</b> = best return % over the last 3 months. Backtests below use all past games and many settings "
+         "were tried, so treat them as leads, not proof.</p><div class='types'>"]
+    for x in exps:
+        X, score, scope, N, y, w, K, M, dmin, band = x["key"]
+        mine = [p for p in xpicks if p["track"] == x["id"]]
+        st = [p for p in mine if p["status"] == "settled"]
+        tp = sum(p["pnl"] for p in st)
+        ex = x.get("expect") or {}
+        exp_txt = (f"Backtest: {ex['picks']} picks, {fmt_pct(ex['roi'])} (range {fmt_pct(ex['ci'][0], 0)} to "
+                   f"{fmt_pct(ex['ci'][1], 0)})" if ex.get("picks") else "Backtest: too few picks")
+        tod = [p for p in mine if datetime.fromtimestamp(p["game_start"], tz).date() >= today
+               and not p["status"].startswith("skipped")]
+        A.append(f"<div class='tcard'><div class='card-top'><span class='tag t-{x['mtype']}'>{TYPE_NAME[x['mtype']]}</span>"
+                 f"<b>{esc(x['label'])}</b></div><div class='trow'><span class='val sm'>{record_of(st)}</span>"
+                 f"<span class='val sm {'pos' if tp > 0 else 'neg' if tp < 0 else ''}'>{fmt_money(tp) if st else '$0'}</span>"
+                 f"<span class='val sm'>{fmt_pct(tp / (len(st) * C.STAKE)) if st else '—'}</span></div>")
+        for p in tod:
+            A.append(f"<div class='xpick'>✅ <b>{take_text(p)}</b> <span class='muted'>· "
+                     f"{datetime.fromtimestamp(p['game_start'], tz):%-I:%M %p} · {p['agree']} on it, {p['oppose']} against"
+                     f"</span></div>")
+        close = []
+        for b in xb.get(x["id"], []):
+            s = 0 if b["a0"] >= b["a1"] else 1
+            on, vs = (b["a1"], b["n0"]) if s else (b["a0"], b["n1"])
+            if on >= 3 and b["fired"] is None:
+                close.append((on, vs, s, b))
+        close.sort(key=lambda c: (-c[0], c[1], c[3]["start"]))
+        for on, vs, s, b in close[:3]:
+            lab = b["l1"] if s else b["l0"]
+            note = f"blocked: {vs} against" if vs > M else f"{K - on} more needed"
+            A.append(f"<div class='muted'>{pips(min(on, K), K)} {on}/{K} {esc(lab)} · "
+                     f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p} · {note}</div>")
+        if not tod and not close:
+            A.append("<div class='muted'>No game close yet.</div>")
+        A.append(f"<div class='muted'>{esc(exp_txt)}</div></div>")
+    A.append("</div></section>")
+    return "".join(A)
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">

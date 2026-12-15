@@ -170,14 +170,27 @@ def test_tracker_skipped_line_does_not_lock_the_game(tmp_path, monkeypatch):
     monkeypatch.setattr(T, "PICKS_CSV", state / "paper_picks.csv")
     monkeypatch.setattr(T, "SNAPSHOT", state / "experts.json")
     monkeypatch.setattr(T, "connect", lambda path=None: con)
-    monkeypatch.setattr(T, "refresh", lambda con, now, types: [("x", "tx0", "tx1", "spreads"),
-                                                                 ("y", "ty0", "ty1", "spreads")])
+    monkeypatch.setattr(T, "EXPERIMENTS", state / "experiments.json")
+    monkeypatch.setattr(T, "refresh", lambda con, now, types, day_end=None: [("x", "tx0", "tx1", "spreads"),
+                                                                              ("y", "ty0", "ty1", "spreads")])
     monkeypatch.setattr(T, "best_ask", lambda tok: {"tx0": 0.95, "ty0": 0.52}[tok])
     monkeypatch.setattr(T.dashboard, "build", lambda *a, **k: None)
-    _, new, _, _ = T.run(log_picks=True)
+    _, new, _, _, _ = T.run(log_picks=True)
     assert [(r["condition_id"], r["status"]) for r in new] == [("x", "skipped_price_band"), ("y", "open")]
-    _, new2, _, _ = T.run(log_picks=True)
+    _, new2, _, _, _ = T.run(log_picks=True)
     assert new2 == []
+    # an experimental track with its own expert list picks the same game independently of the main rule
+    exp_key = [1, "pnl", "all", 50, 1.0, None, 2, 0, 1, None]
+    json.dump([dict(id="sharps_spreads", label="Sharps", mtype="spreads", list="sharps", key=exp_key)],
+              open(state / "experiments.json", "w"))
+    snap = json.load(open(state / "experts.json"))
+    snap["months"][str(month)]["sharps_spreads"] = dict(pool={"all": ["a", "b"]}, med={"a": 10, "b": 10})
+    json.dump(snap, open(state / "experts.json", "w"))
+    _, new3, _, _, xb = T.run(log_picks=True)
+    assert [(r["track"], r["condition_id"], r["status"]) for r in new3] == [("sharps_spreads", "x", "open")]
+    assert len(xb["sharps_spreads"]) == 1
+    tracks = sorted(r[0] for r in con.execute("SELECT track FROM paper_picks"))
+    assert tracks == ["main", "main", "sharps_spreads"]
 
 
 def test_db_liquidity_ignores_trades_at_or_after_start(tmp_path):

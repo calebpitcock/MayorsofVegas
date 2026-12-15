@@ -69,6 +69,10 @@ more often (e.g. every 5–15 minutes from 3 hours before the first game) is clo
 yourself as well: `python -m pmc.tracker run` from this folder (it uses its own scratch database, `data/live.sqlite`), then commit
 `tracker_state/paper_picks.csv` so the hourly job sees your picks.
 
+**Experimental tracks:** `tracker_state/experiments.json` lists extra rules (e.g. "7 of the top 200 sharps agree")
+that are paper-tracked with their own picks and record, shown in a separate section of the page. `tracker today
+--date YYYY-MM-DD` previews a later day without logging anything.
+
 **Rules of the game:** only games starting **today** in Eastern time; one pick per game per bet type; a pick
 locks in when it fires (later moves by top bettors are shown, not acted on); for spreads/totals, a line whose price
 is outside the allowed range is skipped and the next line of that game to fire can still be picked; entry price = the best ask in the

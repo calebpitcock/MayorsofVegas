@@ -1,0 +1,176 @@
+[
+ {
+  "id": "sharps_moneyline",
+  "label": "Sharps \u00b7 7 agree",
+  "mtype": "moneyline",
+  "list": "sharps",
+  "key": [
+   3,
+   "clv",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 365,
+   "roi": 0.15904962143390355,
+   "win_rate": 0.3821917808219178,
+   "ci": [
+    -0.0029730657336745152,
+    0.3441090737207621
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ },
+ {
+  "id": "roi_moneyline",
+  "label": "Highest return \u00b7 7 agree",
+  "mtype": "moneyline",
+  "list": "roi",
+  "key": [
+   3,
+   "roi",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 83,
+   "roi": -0.10357744170387591,
+   "win_rate": 0.4819277108433735,
+   "ci": [
+    -0.3050051418894222,
+    0.12405069235424789
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ },
+ {
+  "id": "sharps_spreads",
+  "label": "Sharps \u00b7 7 agree",
+  "mtype": "spreads",
+  "list": "sharps",
+  "key": [
+   3,
+   "clv",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 241,
+   "roi": -0.04025342560143839,
+   "win_rate": 0.47717842323651455,
+   "ci": [
+    -0.16325348304656304,
+    0.07996567633044097
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ },
+ {
+  "id": "roi_spreads",
+  "label": "Highest return \u00b7 7 agree",
+  "mtype": "spreads",
+  "list": "roi",
+  "key": [
+   3,
+   "roi",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 166,
+   "roi": -0.16237599148860257,
+   "win_rate": 0.43373493975903615,
+   "ci": [
+    -0.3100214221825527,
+    -0.025311164417297305
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ },
+ {
+  "id": "sharps_totals",
+  "label": "Sharps \u00b7 7 agree",
+  "mtype": "totals",
+  "list": "sharps",
+  "key": [
+   3,
+   "clv",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 244,
+   "roi": 0.026661649425969713,
+   "win_rate": 0.5081967213114754,
+   "ci": [
+    -0.10072252128366413,
+    0.14658599834097943
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ },
+ {
+  "id": "roi_totals",
+  "label": "Highest return \u00b7 7 agree",
+  "mtype": "totals",
+  "list": "roi",
+  "key": [
+   3,
+   "roi",
+   "all",
+   200,
+   0.5,
+   null,
+   7,
+   1,
+   15,
+   null
+  ],
+  "expect": {
+   "picks": 181,
+   "roi": 0.06739522915384785,
+   "win_rate": 0.5303867403314917,
+   "ci": [
+    -0.10255411238637407,
+    0.23462535004309576
+   ],
+   "note": "exploratory: all games 2025-12..2026-12, incl. already-seen holdout weeks"
+  },
+  "added": "2026-12-15"
+ }
+]
