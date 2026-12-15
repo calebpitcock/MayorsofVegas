@@ -230,3 +230,13 @@ qualify with longer waits (lines get thin or the game starts).
   with CLV-ranked bettors gave train +7.6% (125), validation +25.0% (97), holdout −16.1% (86).
 - Takeaway: price-quality ("sharp") bettors in over/unders show lasting skill, but their agreement picks don't yet
   clear the bar. No rule added to the tracker.
+
+## 2026-12-15 — how many must agree? K up to 20 (user question, exploratory)
+
+- The searches tested K = 2..10 agreeing (of top 25/50/100/200). Added a scan to K = 15, 20 for one fixed setting
+  (top 200 by 6-month ROI, any open time, 15-min wait), all games incl. already-seen holdout weeks (`pmc/kscan.py`).
+- 15–20 of the top 200 on one side almost never happens: 0 game-winner picks in a year; 0–5 over/under; 14–36 spread.
+- Pattern: more agreement helps game winners up to ~5 (K=5, M≤1: 157 picks, +19.1%, range +1% to +37%) and
+  over/unders up to ~10 (K=10, M≤2: 40 picks, +28.6%, range +6% to +51%); nothing works for spreads.
+- Caution: 84 cells were looked at, so ~4 would show a range above zero by luck alone; samples are small. Exploratory
+  only, no rule changed. The current game-winner paper rule (top 200, K=5, M≤1) already sits on the best cell.
