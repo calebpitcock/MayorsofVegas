@@ -27,7 +27,8 @@ BOARD_SQL = """CREATE TABLE IF NOT EXISTS board (
     updated_at INTEGER)"""
 XBOARD_SQL = BOARD_SQL.replace("board (\n    condition_id TEXT PRIMARY KEY,", "board_x (\n    track TEXT, condition_id TEXT,")
 PICK_FIELDS = ["track", "condition_id", "mtype", "event_id", "league", "game", "label", "other_label", "side", "game_start",
-               "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now"]
+               "entry_price", "fee_rate", "agree", "oppose", "status", "payout", "pnl", "agree_now", "oppose_now",
+               "t_detected"]
 
 
 def esc(s):
