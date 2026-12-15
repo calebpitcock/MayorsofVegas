@@ -240,3 +240,14 @@ qualify with longer waits (lines get thin or the game starts).
   over/unders up to ~10 (K=10, M≤2: 40 picks, +28.6%, range +6% to +51%); nothing works for spreads.
 - Caution: 84 cells were looked at, so ~4 would show a range above zero by luck alone; samples are small. Exploratory
   only, no rule changed. The current game-winner paper rule (top 200, K=5, M≤1) already sits on the best cell.
+
+## 2026-12-15 — 7 agreeing, sharps only (user question, exploratory; `pmc/sharps_k.py`)
+
+"Sharps" = top 100/200 by price quality (CLV, last 3 months); compared with top by profit / ROI (last 3 months),
+same settings (≥ 0.5× usual bet, any open time, 15-min wait), all games including already-seen holdout weeks.
+- **Game winner, 7 agree, ≤ 1 against: sharps top 200 → 365 picks, +15.9% (range −0% to +34%)** vs profit-ranked
+  +4.0% (243). By period: train +20% (247), validation −8% (90), holdout +55% (28): not steady. At 5 agree, sharps
+  also beat profit-ranked in every cell (e.g. top 100, ≤ 0 against: +17.0% vs −0.7%).
+- Over/under, 7 agree: sharps +2.7% (244) vs profit +4.6% (216): no gain. Spreads: negative either way.
+- Many cells were looked at today, so no result here counts as proof. Best lead: game-winner sharps. Not added to the
+  tracker without the user's OK.
