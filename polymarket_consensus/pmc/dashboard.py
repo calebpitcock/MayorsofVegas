@@ -406,7 +406,18 @@ def experimental_section(con, exps, xpicks, now, tz):
          "<b>Sharps</b> = bettors who consistently get better prices than where the line closes. <b>Highest "
          "return</b> = best return % over the last 3 months. The single-list cards below show what each list "
          "did on its own. Backtests use all past games and many settings were tried: leads, not proof.</p>"
-         "<div class='types'>"]
+         ]
+    mine_ids = {x["id"] for x in exps if x.get("list") == "combo"}
+    ms = [p for p in xpicks if p["track"] in mine_ids and p["status"] == "settled"]
+    if mine_ids:
+        mp = sum(p["pnl"] for p in ms)
+        A.insert(1, "<div class='tiles'>"
+                 + tile("Your rule: record", record_of(ms), "all bet types together")
+                 + tile("Your rule: profit", fmt_money(mp) if ms else "$0", f"$100 per pick · {len(ms)} settled",
+                        "pos" if mp > 0 else "neg" if mp < 0 else "")
+                 + tile("Your rule: return", fmt_pct(mp / (len(ms) * C.STAKE)) if ms else "—", "profit ÷ money bet")
+                 + "</div>")
+    A.append("<div class='types'>")
     for x in exps:
         X, score, scope, N, y, w, K, M, dmin, band = x["key"]
         mine = [p for p in xpicks if p["track"] == x["id"]]
