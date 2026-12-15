@@ -143,13 +143,13 @@ def cmd_delay(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["allsplits", "repick", "delay", "clv"])
+    ap.add_argument("cmd", choices=["allsplits", "repick", "delay", "clv", "clv_picks"])
     ap.add_argument("--type", default="moneyline", choices=list(C.MARKET_TYPES))
     ap.add_argument("--procs", type=int, default=4)
     a = ap.parse_args(argv)
-    if a.cmd == "clv":
-        from .clv import cmd_clv
-        return cmd_clv(a)
+    if a.cmd in ("clv", "clv_picks"):
+        from . import clv
+        return {"clv": clv.cmd_clv, "clv_picks": clv.cmd_clv_picks}[a.cmd](a)
     {"allsplits": cmd_allsplits, "repick": cmd_repick, "delay": cmd_delay}[a.cmd](a)
 
 

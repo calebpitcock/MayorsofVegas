@@ -204,3 +204,23 @@ the final judge.
    (same agreement rules), and judge those picks with test 1's bar.
 3. **Cost of following late.** For each chosen rule (and a broad K=2, M=0, top-200 signal for more data): average
    price at the signal vs. our entry price after 1, 5, 15, 30, 60 min, and ROI by delay. Measurement only, no pass/fail.
+
+## 2026-12-15 — results of the three tests
+
+**Test 1, monthly re-pick: FAIL for all three bet types.** (3-month window is the pass/fail; 6-month shown.)
+- Game winner: 270 picks, −5.8% (95% range −17% to +6%); 6-month: 96 picks, +7.6% (−10% to +25%).
+- Spreads: 153 picks, −15.9% (−31% to −1%, reliably losing); 6-month: 111 picks, −12.1%.
+- Over/under: 58 picks (< 100), +2.3% (−22% to +27%); 6-month: 95 picks, −5.9%.
+- Every month the past-3-month winner showed +30% to +77%; the next month it was usually negative. The "best
+  combination right now" is mostly luck and does not carry over.
+
+**Test 2, top 200 by price quality (CLV), their own results the next month** (gate: beat the profit-ranked top 200
+and be positive in ≥ 7 of 11 months):
+- Game winner −1.6% (7 of 11) vs profit-ranked +4.0% → FAIL.
+- Spreads +3.6% (6 of 11) vs −1.3% → FAIL (months).
+- Over/under +3.5% (7 of 11) vs −0.2% → **PASS.** Their price quality also carried over (positive next-month CLV
+  in 9 of 11 months). As pre-registered, over/under picks were then built from these bettors (next entry).
+
+**Test 3, cost of following late:** the price barely moves after a signal (≤ 0.3¢ on average, either direction,
+up to 60 min). So the experts' edge is not mainly "getting in first"; following later costs little. Fewer picks
+qualify with longer waits (lines get thin or the game starts).

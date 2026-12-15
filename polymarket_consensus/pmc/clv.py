@@ -115,3 +115,90 @@ def cmd_clv(a):
         print(f"  overall: ROI {tot:+.3f}; months positive {report[mt]['months_positive']} of {report[mt]['n_months']}")
     import json
     json.dump(report, open(C.OUT_DIR / "clv_persistence.json", "w"), indent=1, default=str)
+
+
+def load_pre(con):
+    close = closing_prices(con)
+    mk = pd.read_sql("""SELECT condition_id, market_type, game_start, closed_time FROM markets
+        WHERE payout0 IS NOT NULL AND game_start IS NOT NULL""", con)
+    mk["c0"] = mk.condition_id.map(close)
+    pre = pd.read_sql("""SELECT wallet, condition_id, n_trades, in0_sh, in0_usd, in1_sh, in1_usd,
+        bought0 * bought1 AS both FROM wallet_market_pre""", con).merge(mk, on="condition_id")
+    pre = pre[pre.c0.notna()]
+    pre["clv"] = pre.in0_sh * pre.c0 - pre.in0_usd + pre.in1_sh * (1 - pre.c0) - pre.in1_usd
+    pre["stake"] = pre.in0_usd + pre.in1_usd
+    return pre[["wallet", "market_type", "game_start", "closed_time", "clv", "stake", "both", "n_trades"]]
+
+
+def rank_clv(P, m, n=200):
+    """Top n wallets by CLV rate over games that started (and settled) in the 3 months before month m."""
+    lo = add_months(m, -3)
+    win = P[(P.game_start >= lo) & (P.game_start < m) & (P.closed_time < m)]
+    g = win.groupby("wallet").agg(n=("clv", "size"), clv=("clv", "sum"), stake=("stake", "sum"),
+                                  both=("both", "mean"), trades=("n_trades", "sum"))
+    g = g[(g.n >= C.MIN_RESOLVED_MARKETS) & (g.stake > 0) & (g.both < C.BOT_BOTH_SIDES_RATE)
+          & (g.trades / g.n < C.BOT_TRADES_PER_MARKET) & (g.trades < C.BOT_TOTAL_TRADES)]
+    g["rate"] = g.clv / g.stake
+    return g.sort_values("rate", ascending=False).head(n)
+
+
+def cmd_clv_picks(a):
+    """Pre-registered follow-up (only for bet types that passed the CLV gate): agreement picks from the CLV-ranked
+    top 200, every combination, judged by the monthly re-pick procedure (test 1's bar). Pool rows are added to the
+    database for the run and removed afterwards."""
+    import pickle
+    from . import backtest as B
+    from .research import repick
+    mt = a.type
+    con = connect()
+    P = load_pre(con)
+    P = P[P.market_type == mt]
+    months = [add_months(1764547200, i) for i in range(13)]          # Dec 2025 .. Dec 2026
+    pool_rows, med_rows = [], []
+    for m in months:
+        top = rank_clv(P, m)
+        pool_rows += [(m, 3, "clv", "all", r, w, float(v), mt) for r, (w, v) in enumerate(top.rate.items(), 1)]
+        have = {w for (w,) in con.execute("SELECT wallet FROM median_bets WHERE month=? AND lookback=3 AND mtype=?",
+                                          (m, mt))}
+        miss = [w for w in top.index if w not in have]
+        if miss:   # same definition as experts.py: median USD bought per game, games settled in the window
+            q = pd.read_sql(f"""SELECT wallet, buy_usd FROM wallet_market WHERE market_type=? AND closed_time>=?
+                AND closed_time<? AND game_start<? AND wallet IN ({','.join('?' * len(miss))})""", con,
+                            params=[mt, add_months(m, -3), m, m] + miss)
+            med_rows += [(m, 3, w, float(v), mt) for w, v in q.groupby("wallet").buy_usd.median().items()]
+    con.executemany("INSERT INTO pools VALUES (?,?,?,?,?,?,?,?)", pool_rows)
+    con.executemany("INSERT INTO median_bets VALUES (?,?,?,?,?)", med_rows)
+    con.commit()
+    try:
+        B.G.update(B.load_context(con, list(C.LOOKBACK_MONTHS), mt))
+        test = B.G["test"]
+        jobs = [((3, "clv", "all", n), ("train", "valid", "holdout"), C.Y_VALUES, C.W_HOURS, C.K_VALUES,
+                 C.M_VALUES, C.D_MINUTES, C.PRICE_BANDS) for n in C.POOLS_OVERALL]
+        picks = B.run_many(jobs, a.procs)
+    finally:
+        con.execute("DELETE FROM pools WHERE score='clv'")
+        con.executemany("DELETE FROM median_bets WHERE month=? AND lookback=? AND wallet=? AND median_bet=? AND mtype=?",
+                        med_rows)
+        con.commit()
+    test2 = test.copy()
+    test2["closed_time"] = test2.closed_time.astype("int64")
+    pickle.dump(dict(picks=picks, test=test2), open(C.OUT_DIR / f"clv_picks_{mt}.pkl", "wb"))
+    import json
+    res = {}
+    for window in (3, 6):
+        p, log = repick(picks, test2, window)
+        s = B.stats(p, test2) if len(p) else dict(picks=0)
+        s["ci"] = B.boot_ci(p) if len(p) > 1 else None
+        res[f"repick_{window}"] = dict(summary=s, months=log)
+        print(f"{mt} CLV pools, monthly re-pick window={window}: {s.get('picks')} picks, "
+              f"ROI {s.get('roi', float('nan')):+.3f}, CI {s.get('ci')}")
+        for r in log:
+            if r["combo"]:
+                print(f"  {r['month']}: {r['combo']} past {r['past_picks']} {r['past_roi']:+.2f} -> "
+                      f"{r['picks']} picks {r['roi']}")
+    # extra (NOT the pass/fail): the earlier over/under rule's settings, with CLV-ranked bettors instead
+    k = (3, "clv", "all", 200, 0.5, 1, 3, 1, 1, None)
+    p = picks.get(k, np.array([], dtype=B.PICK_DTYPE))
+    res["same_settings_as_old_rule"] = {sp: B.stats(p, test2, sp) for sp in ("train", "valid", "holdout")}
+    print("same settings as the old over/under rule, CLV bettors:", res["same_settings_as_old_rule"])
+    json.dump(res, open(C.OUT_DIR / f"clv_picks_{mt}.json", "w"), indent=1, default=str)
