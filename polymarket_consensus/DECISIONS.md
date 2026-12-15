@@ -313,3 +313,8 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   Each added pick is priced at the last trade at the moment it would have been taken, marked
   `price_source=backfill_last_trade`, and shown as "(added after the game)". These picks count in the
   records, because the user wants the full picture.
+- 2026-12-15: the user wants the page to show only their experiment. `dashboard.build` now renders
+  `build_mine` whenever a `combo` track exists. The page shows your rule's record, profit, streak, today's picks
+  and "would pick" previews, a watch list, a scorecard by bet type and by reason, badges, a chart and results.
+  The main rules and single-list tracks still log to paper_picks.csv in the background: it costs nothing, and the
+  lists feed your rule. They're just not shown.

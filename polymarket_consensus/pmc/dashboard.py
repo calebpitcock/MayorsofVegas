@@ -189,9 +189,177 @@ def record_of(ps):
     return f"{W}–{L}" + (f"–{P}" if P else "")
 
 
+WHY_TEXT = {"sharps": "Sharps list on it", "return": "Highest-return list on it", "fade": "Fade", "split": "Split"}
+
+
+def mine_card(p, tz):
+    """A pick card for your rule: what each list did and why this side."""
+    when = datetime.fromtimestamp(p["game_start"], tz).strftime("%-I:%M %p ET")
+    head = (f"<div class='card-top'><span><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
+            f"{LEAGUE_ICON.get(p['league'], '🎯')} {LEAGUE_NAME.get(p['league'], p['league'].upper())} · {when}</span>"
+            f"{chip(p) if p['status'] != 'pending' else ''}</div>")
+    if p["status"] == "pending":
+        return (f"<div class='card pick'>{head}<div class='take'>⏳ {esc(p['plan'])}</div><div class='muted'>"
+                f"{esc(p['note'])}. Locks at the last check before tip-off (~1 h before); can still change until then."
+                f"</div></div>")
+    if p["status"] == "skipped_split":
+        return (f"<div class='card dim'>{head}<div class='take'>🚫 No pick · {esc(p['game'])}</div><div class='muted'>"
+                f"The two lists were on opposite sides, so your rule passes.</div></div>")
+    if p["status"].startswith("skipped"):
+        return (f"<div class='card dim'>{head}<div class='take'>Pass: {take_text(p)[5:]}</div><div class='muted'>"
+                f"Skipped ({esc(p['status'][8:].replace('_', ' '))}). Doesn't count.</div></div>")
+    why = (f"🔄 <b>Fade:</b> both lists were on {esc(p['other_label'])} ({p['oppose']} top bettors), so we take the other side"
+           if p.get("why") == "fade" else
+           f"{'🧠 Sharps' if p.get('why') == 'sharps' else '💰 Highest-return'} list: <b>{p['agree']}</b> on it, "
+           f"<b>{p['oppose']}</b> against; the other list wasn't at 7:1")
+    price = p["entry_price"]
+    win_amt = bet_pnl(price, 1.0, p["fee_rate"] or 0.0, C.STAKE)
+    body = (f"<div class='take'>{take_text(p)}</div>"
+            f"<div class='price'>at <b>{price * 100:.0f}¢</b> <span class='muted'>(the market gives it a {price:.0%} "
+            f"chance)</span>{late(p)}</div><div class='payout'>Paper bet ${C.STAKE:.0f} → wins <b>{fmt_money(win_amt)}"
+            f"</b> if right, loses ${C.STAKE:.0f} if wrong</div>")
+    if p["status"] == "open" and p["game_start"] > time.time():
+        body += f"<div class='muted'>Starts <span class='cd' data-t='{int(p['game_start'])}'></span></div>"
+    cls = {"W": "won", "L": "lost"}.get(result_of(p), "")
+    return f"<div class='card pick {cls}'>{head}{body}<div class='sharps'>{why}</div></div>"
+
+
+def build_mine(con, now, stale, exps, tz):
+    """The page for your rule only (the tracks with list 'combo'). Other tracks keep logging but aren't shown."""
+    ids = {x["id"]: x for x in exps if x.get("list") == "combo"}
+    has = con.execute("SELECT 1 FROM sqlite_master WHERE name='paper_picks'").fetchone()
+    have = {r[1] for r in con.execute("PRAGMA table_info(paper_picks)")} if has else set()
+    sel = ", ".join(c if c in have else f"NULL AS {c}" for c in PICK_FIELDS)
+    picks = [dict(zip(PICK_FIELDS, r)) for r in con.execute(
+        f"SELECT {sel} FROM paper_picks ORDER BY game_start")] if has else []
+    picks = [p for p in picks if p["track"] in ids]
+    settled = [p for p in picks if p["status"] == "settled"]
+    logged = [p for p in picks if p["status"] in ("open", "settled")]
+    xb = []
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='board_x'").fetchone():
+        xb = [dict(zip(["track", "cid", "mt", "event", "league", "game", "l0", "l1", "start", "a0", "a1", "n0", "n1",
+                        "fired", "note"], r)) for r in con.execute(
+            """SELECT track, condition_id, mtype, event_id, league, game, label0, label1, game_start, a0, a1, n0, n1,
+               fired_side, note FROM board_x WHERE game_start > ? ORDER BY game_start""", (now,)) if r[0] in ids]
+    today = datetime.fromtimestamp(now, tz).date()
+    todays = [p for p in picks if datetime.fromtimestamp(p["game_start"], tz).date() == today
+              and p["status"] in ("open", "settled", "skipped_split")]
+    done = {(p["event_id"], p["mtype"]) for p in picks if p["status"] in ("open", "settled", "skipped_split")}
+    for b in xb:             # fired, not locked yet: shown as "would pick" until the last check before tip-off
+        if b["fired"] is not None and (b["event"], b["mt"]) not in done:
+            why, txt = (b["note"] or "|").split("|", 1)
+            lab, opp = (b["l1"], b["l0"]) if b["fired"] else (b["l0"], b["l1"])
+            plan = ("No pick: the lists are on opposite sides" if why == "split" else
+                    f"Would FADE → take {lab}" if why == "fade" else f"Would take {lab}")
+            todays.append(dict(mtype=b["mt"], league=b["league"], game=b["game"], game_start=b["start"],
+                               status="pending", plan=plan, note=txt))
+    todays.sort(key=lambda p: (p["game_start"], TYPE_ORDER.index(p["mtype"])))
+    res = [result_of(p) for p in settled]
+    pnl = sum(p["pnl"] for p in settled)
+    roi = pnl / (len(settled) * C.STAKE) if settled else None
+    cur, best = streaks(res)
+    lv, nxt = level_for(len(settled))
+    A = [f"""<header><div><h1>🎯 My Rule</h1>
+<div class='muted'>{today:%A, %B %-d} · updated {datetime.fromtimestamp(now, tz):%-I:%M %p} ET · paper money only, no real bets</div></div>
+<div class='level'><span class='lv-ico'>{lv[2]}</span><div><div class='muted'>Level</div><b>{lv[1]}</b></div></div></header>"""]
+    if stale:
+        A.append(f"<div class='banner'>⚠ This month's expert lists haven't been rebuilt yet: picks use the "
+                 f"{datetime.fromtimestamp(stale, tz):%B} lists.</div>")
+    A.append("<section class='tiles'>"
+             + tile("Record", record_of(settled), "wins – losses, all bet types")
+             + tile("Paper profit", fmt_money(pnl) if settled else "$0", f"$100 per pick · {len(settled)} settled",
+                    "pos" if pnl > 0 else "neg" if pnl < 0 else "")
+             + tile("Return", fmt_pct(roi) if roi is not None else "—", "profit ÷ money bet")
+             + tile("Streak", f"🔥 {cur} W" if cur > 0 else f"🧊 {-cur} L" if cur < 0 else "—", f"best win run: {best}")
+             + "</section>")
+    A.append("<section><h2>Today's picks</h2>")
+    if todays:
+        A.append("<div class='cards'>" + "".join(mine_card(p, tz) for p in todays) + "</div>")
+    else:
+        A.append("<div class='empty'><div class='big'>No picks yet today</div><div class='muted'>A pick appears when "
+                 "7+ of the sharps or 7+ of the highest-return bettors agree (at most 1 against). Most show up 1–3 "
+                 "hours before the game.</div></div>")
+    A.append("</section>")
+    watch = []
+    for b in xb:
+        if b["fired"] is None:
+            on = max(b["a0"], b["a1"])
+            if on >= 2:
+                watch.append((on, b))
+    watch.sort(key=lambda w: (-w[0], w[1]["start"]))
+    A.append("<section><h2>👀 Watching <span class='muted'>(not picks yet: a list needs 7 on one side)</span></h2>")
+    if watch:
+        A.append("<div class='hot'>")
+        for on, b in watch[:10]:
+            txt = (b["note"] or "|").split("|", 1)[1]
+            A.append(f"<div class='hot-row'><span>{LEAGUE_ICON.get(b['league'], '')} "
+                     f"{datetime.fromtimestamp(b['start'], tz):%-I:%M %p}</span>"
+                     f"<span><span class='tag t-{b['mt']}'>{TYPE_NAME[b['mt']]}</span> {esc(b['game'])}"
+                     f" <span class='muted'>· {esc(txt)}</span></span>"
+                     f"<span class='pips' title='{on} of 7'>{pips(min(on, 7), 7)} {on}/7</span></div>")
+        A.append("</div>")
+    else:
+        A.append("<p class='muted'>No game is close yet.</p>")
+    A.append("</section>")
+    A.append("<section><h2>Scorecard by bet type</h2><div class='types'>")
+    for t in TYPE_ORDER:
+        st = [p for p in settled if p["mtype"] == t]
+        tp = sum(p["pnl"] for p in st)
+        A.append(f"<div class='tcard'><div class='card-top'><span class='tag t-{t}'>{TYPE_NAME[t]}</span>"
+                 f"<span class='muted'>{len(st)} settled</span></div><div class='trow'>"
+                 f"<span class='val sm'>{record_of(st)}</span>"
+                 f"<span class='val sm {'pos' if tp > 0 else 'neg' if tp < 0 else ''}'>{fmt_money(tp) if st else '$0'}</span>"
+                 f"<span class='val sm'>{fmt_pct(tp / (len(st) * C.STAKE)) if st else '—'}</span></div></div>")
+    A.append("</div>")
+    kinds = [(k, [p for p in settled if p.get("why") == k]) for k in ("sharps", "return", "fade")]
+    A.append("<p class='muted'>By reason: " + " · ".join(
+        f"{WHY_TEXT[k]} {record_of(v)} ({fmt_money(sum(p['pnl'] for p in v)) if v else '$0'})" for k, v in kinds)
+        + f" · Splits passed: {sum(p['status'] == 'skipped_split' for p in picks)}</p></section>")
+    A.append("<section><h2>Badges</h2><div class='badges'>")
+    for ico, name, desc, got in badges(settled, logged, tz):
+        A.append(f"<div class='badge {'got' if got else 'locked'}'><div class='b-ico'>{ico if got else '🔒'}</div>"
+                 f"<div><b>{name}</b><div class='muted'>{desc}</div></div></div>")
+    A.append("</div></section>")
+    if len(settled) >= 2:
+        cum, pts = 0.0, [(0, 0.0)]
+        for j, p in enumerate(settled, 1):
+            cum += p["pnl"]
+            pts.append((j, cum))
+        A.append("<section><h2>Paper profit over time</h2>"
+                 + line_chart([("My rule", "var(--s1)", pts)], "pick #", "profit ($)", lambda v: f"{v:.0f}",
+                              lambda v: f"${v:,.0f}", height=240) + "</section>")
+    recent = [p for p in reversed(picks) if p["status"] == "settled"][:20]
+    if recent:
+        A.append("<section><h2>Results</h2><table><tr><th>Day</th><th>Bet</th><th>Why</th><th>Price</th><th>Result</th></tr>")
+        for p in recent:
+            A.append(f"<tr><td>{datetime.fromtimestamp(p['game_start'], tz):%b %-d}</td>"
+                     f"<td><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
+                     f"{LEAGUE_ICON.get(p['league'], '')} {esc(p['label'])} <span class='muted'>· {esc(p['game'])}</span>"
+                     f"{late(p)}</td><td>{WHY_TEXT.get(p.get('why'), '')}</td>"
+                     f"<td>{p['entry_price'] * 100:.0f}¢</td><td>{chip(p)}</td></tr>")
+        A.append("</table></section>")
+    A.append("<section class='rules'><h2>The rule</h2><ul>"
+             "<li>Two lists of 200 Polymarket bettors, rebuilt monthly from past results only: <b>Sharps</b> (they "
+             "consistently get better prices than where the line closes) and <b>Highest return</b> (best return % "
+             "over the last 3 months).</li>"
+             "<li>A list is <b>on</b> a side when <b>7+</b> of its bettors are on it and <b>at most 1</b> on the other side.</li>"
+             "<li>Only one list on → <b>take that side</b>. Both on the same side → <b>fade</b> (take the other side). "
+             "Opposite sides → <b>no pick</b>.</li>"
+             "<li>Game winners, spreads and over/unders; games starting today only. Decided at the last hourly check "
+             "before tip-off. $100 paper bet per pick.</li></ul>"
+             "<p class='muted'>Paper tracking only: nothing is ever bet for real. Times are Eastern.</p></section>")
+    page = PAGE.replace("{body}", "\n".join(A))
+    C.REPORT_DIR.mkdir(exist_ok=True)
+    out = C.REPORT_DIR / "picks.html"
+    out.write_text(page)
+    return out
+
+
 def build(con, appr, now=None, stale=None, exps=None):
     now = int(now or time.time())
     tz = ZoneInfo(C.TRACK_TZ)
+    if exps and any(x.get("list") == "combo" for x in exps):
+        return build_mine(con, now, stale, exps, tz)
     types = [t for t in TYPE_ORDER if t in appr]
     keys = {t: appr[t]["key"] for t in types}
     N = {t: keys[t][3] for t in types}
@@ -488,7 +656,7 @@ def experimental_section(con, exps, xpicks, now, tz):
 
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sharp Consensus picks</title>
+<title>My Rule picks</title>
 <meta name="claude:search" content="A daily sports picks board that flags a bet when many top Polymarket bettors agree on the same side of a basketball or football game. Shows today's pick cards, games close to a pick, and a game-style scoreboard with record, paper profit, streaks, levels and badges. Paper tracking only; also known as a consensus picks tracker or betting scoreboard.">
 <style>
 .viz-root { color-scheme: light; --surface-1:#ffffff; --surface-2:#f6f6f6; --text-primary:#191919;
