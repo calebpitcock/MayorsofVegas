@@ -189,6 +189,16 @@ def record_of(ps):
     return f"{W}–{L}" + (f"–{P}" if P else "")
 
 
+def next_run(now, tz):
+    """When the hourly update next publishes: :07 past each hour, 10 AM-11 PM Eastern (a few minutes to run)."""
+    d = datetime.fromtimestamp(now, tz)
+    for h in range(0, 48):
+        t = (d.replace(minute=10, second=0, microsecond=0) + __import__("datetime").timedelta(hours=h))
+        if 10 <= t.hour <= 23 and t.timestamp() > now:
+            return int(t.timestamp())
+    return now
+
+
 WHY_TEXT = {"sharps": "Sharps list on it", "return": "Highest-return list on it", "fade": "Fade", "split": "Split"}
 
 
@@ -259,8 +269,12 @@ def build_mine(con, now, stale, exps, tz):
     roi = pnl / (len(settled) * C.STAKE) if settled else None
     cur, best = streaks(res)
     lv, nxt = level_for(len(settled))
+    nxt_run = next_run(now, tz)
     A = [f"""<header><div><h1>🎯 My Rule</h1>
-<div class='muted'>{today:%A, %B %-d} · updated {datetime.fromtimestamp(now, tz):%-I:%M %p} ET · paper money only, no real bets</div></div>
+<div class='muted'>{today:%A, %B %-d} · paper money only, no real bets</div>
+<div class='muted'>Updated {datetime.fromtimestamp(now, tz):%-I:%M %p} ET (<span class='ago' data-t='{now}'></span>) ·
+next update ~{datetime.fromtimestamp(nxt_run, tz):%-I:%M %p}
+<button class='refresh' onclick='location.reload()'>↻ Refresh</button></div></div>
 <div class='level'><span class='lv-ico'>{lv[2]}</span><div><div class='muted'>Level</div><b>{lv[1]}</b></div></div></header>"""]
     if stale:
         A.append(f"<div class='banner'>⚠ This month's expert lists haven't been rebuilt yet: picks use the "
@@ -676,6 +690,8 @@ h1 { font-size:28px; margin:0; } h2 { font-size:19px; margin:28px 0 10px; }
 .muted { color:var(--text-secondary); font-size:13.5px; font-weight:normal; }
 .banner { margin-top:14px; padding:10px 14px; border-radius:10px; background:var(--surface-2); color:var(--warn);
   border:1px solid var(--warn); font-size:14px; }
+.refresh { margin-left:6px; font:inherit; font-size:13px; padding:3px 10px; border-radius:8px; border:1px solid var(--border);
+  background:var(--surface-2); color:var(--text-primary); cursor:pointer; }
 .level { display:flex; align-items:center; gap:8px; background:var(--surface-2); border:1px solid var(--border);
   border-radius:12px; padding:6px 14px; } .lv-ico { font-size:28px; }
 .tiles { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:18px; }
@@ -734,6 +750,8 @@ function tick() { const now = Date.now() / 1000;
   document.querySelectorAll('.cd').forEach(el => { const s = +el.dataset.t - now;
     if (s <= 0) { el.textContent = 'now'; return; }
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    el.textContent = 'in ' + (h ? h + 'h ' : '') + m + 'm'; }); }
+    el.textContent = 'in ' + (h ? h + 'h ' : '') + m + 'm'; });
+  document.querySelectorAll('.ago').forEach(el => { const m = Math.max(0, Math.round((now - +el.dataset.t) / 60));
+    el.textContent = m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min ago'; }); }
 tick(); setInterval(tick, 30000);
 </script></body></html>"""
