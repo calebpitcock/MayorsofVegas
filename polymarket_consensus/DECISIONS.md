@@ -275,3 +275,13 @@ same settings (≥ 0.5× usual bet, any open time, 15-min wait), all games inclu
 - Experimental tracks started ~8:20 PM; earlier signals today (sharps Grizzlies, sharps Steelers, sharps Over 211.5
   Nets–Pistons, return Warriors, return Under 212.5 Wizards–Celtics, return Under 38.5 Steelers–Jaguars) were before
   they existed and are not counted.
+
+## 2026-12-15 — sharps vs highest-return on the same game (user question, exploratory; `pmc/headtohead.py`)
+
+Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 against, 15-min wait.
+- Splits (opposite sides) are rare: 7+ agree → game winner 1, spreads 5, totals 9; 5+ agree → 33 / 28 / 36.
+- When they split, the **highest-return side usually won**: game winner (5+) 28 of 33 (85%, avg price 69¢, ROI
+  +22.9%; sharps' side 15% at 31¢, ROI −49%); totals (5+) 58% vs 39%; totals (7+) 7 of 9. Spreads mixed. On splits the
+  sharps mostly took the underdog.
+- When both lists agreed, the shared side did NOT do well: game winner ROI −18% (5+, 101 games), −25% (7+, 18).
+- Small samples and many comparisons; leads only. No rule changed.
