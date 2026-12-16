@@ -318,3 +318,22 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   and "would pick" previews, a watch list, a scorecard by bet type and by reason, badges, a chart and results.
   The main rules and single-list tracks still log to paper_picks.csv in the background: it costs nothing, and the
   lists feed your rule. They're just not shown.
+
+## 2026-12-16 — Leaderboard tracker: top 50 on Polymarket's Sports leaderboard, 7 agree / at most 2 against (user request)
+
+- **Separate tracker** (`pmc/leaderboard.py`): own picks file `tracker_state/leaderboard_picks.csv`, own page
+  `reports/leaderboard.html`, own hourly job and private page. Reason: adds nothing to the working "My Rule" tracker's
+  run or page, so it can't break it. It reuses the tracker's game download, vote counting, pick logging and settlement.
+- **List** = `GET data-api /v2/leaderboard?category=sports&time_period=month`, top 50 by profit, re-read every run.
+  Assumption: the 30-day board (the API also has day / week / all-time). One setting, `PERIOD`.
+- **Rule**: 7+ on one side, at most 2 on the other; game winner, spread, over/under; NBA, CBB, NFL, CFB; games today
+  (Eastern); one pick per game per bet type; locks when it fires (no fade/lock-at-tip-off logic); entry at the live
+  best ask on the first check after it fires; no price band; $100 paper.
+- **What counts as a vote**: a position of at least 0.5× the bettor's usual bet (same as the other tracks), where usual bet =
+  median USD bought per market over their last 1,000 fills, **and at least $100**. Reason: 12 of today's top 50 had
+  usual bets of $12–$45 (high-frequency bots); without a floor their leftover inventory of a few dollars would count
+  for or against a side. The floor did not change today's two picks (checked before logging).
+- **No backtest**: today's leaderboard already contains the people who won past games, so testing old games
+  against it would be hindsight. Historical leaderboards aren't available from the API. Paper tracking is the test.
+- First live run 2026-12-16 6:27 PM ET: Raptors to win vs Spurs at 48¢ (7 for, 2 against); Under 213.5 Suns–Pistons
+  at 49¢ (7 for, 1 against).

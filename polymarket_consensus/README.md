@@ -83,6 +83,18 @@ public order book at the time of the run; settled from Polymarket's final result
 `tracker snapshot` with the full database and commit `tracker_state/experts.json`; until then the page warns
 that last month's expert list is in use.
 
+## Leaderboard tracker (separate page)
+
+```bash
+python -m pmc.leaderboard run        # hourly: read the top 50 of Polymarket's Sports leaderboard, flag picks, settle
+python -m pmc.leaderboard today      # preview, logs nothing
+python -m pmc.leaderboard dashboard  # rebuild reports/leaderboard.html from saved picks
+```
+
+A pick when 7+ of the top 50 (30-day profit) are on one side and at most 2 on the other. Own picks file
+(`tracker_state/leaderboard_picks.csv`) and page; runs hourly from its own scheduled task. Details in DECISIONS.md
+(2026-12-16).
+
 ## How the backtest avoids fooling itself
 
 * **Experts from the past only**: each month's expert list uses only games that had finished before that
@@ -106,6 +118,7 @@ pmc/backtest.py   grid / select / holdout
 pmc/report.py     HTML report
 pmc/tracker.py    paper tracker (tracker_state/ holds its saved state)
 pmc/dashboard.py  picks page (reports/picks.html): today's picks + scoreboard
+pmc/leaderboard.py  top-50 Sports leaderboard tracker + its page (reports/leaderboard.html)
 tests/            leak tests + dashboard helpers
 DECISIONS.md      dated decisions with reasons
 AUDIT.md          independent review findings

@@ -73,12 +73,14 @@ def load_experiments():
     return json.load(open(EXPERIMENTS)) if EXPERIMENTS.exists() else []
 
 
-def load_picks(con):
-    """paper_picks.csv is the source of truth; the SQLite table is rebuilt from it every run."""
+def load_picks(con, path=None):
+    """paper_picks.csv is the source of truth; the SQLite table is rebuilt from it every run.
+    path: another picks file (the leaderboard tracker keeps its own)."""
+    path = path or PICKS_CSV
     con.execute("DROP TABLE IF EXISTS paper_picks")
     ensure_picks_table(con)
-    if PICKS_CSV.exists():
-        with open(PICKS_CSV, newline="") as fh:
+    if path.exists():
+        with open(path, newline="") as fh:
             for r in csv.DictReader(fh):
                 vals = []
                 for c, _ in PICK_COLS:
@@ -93,16 +95,17 @@ def load_picks(con):
     con.commit()
 
 
-def save_picks(con):
+def save_picks(con, path=None):
+    path = path or PICKS_CSV
     STATE.mkdir(exist_ok=True)
     cur = con.execute(f"SELECT {', '.join(c for c, _ in PICK_COLS)} FROM paper_picks "
                       "ORDER BY game_start, track, condition_id")
-    tmp = PICKS_CSV.with_suffix(".tmp")
+    tmp = path.with_suffix(".tmp")
     with open(tmp, "w", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow([c for c, _ in PICK_COLS])
         wr.writerows(cur.fetchall())
-    os.replace(tmp, PICKS_CSV)
+    os.replace(tmp, path)
 
 
 def load_snapshot(now):
@@ -479,6 +482,18 @@ def log_rule_picks(con, track, keys, evals, tok, now, stale, log_picks, decide_b
     return new
 
 
+def settle(con, now):
+    """Settle open picks whose market has resolved (final payout from Polymarket)."""
+    for cid, track, side, price, fee in con.execute("""SELECT condition_id, track, side, entry_price, fee_rate
+            FROM paper_picks WHERE status='open'""").fetchall():
+        r = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (cid,)).fetchone()
+        if r and r[0] is not None:
+            payout = r[0] if side == 0 else r[1]
+            con.execute("""UPDATE paper_picks SET status='settled', payout=?, pnl=?, settled_at=? WHERE condition_id=?
+                AND track=?""", (payout, bet_pnl(price, payout, fee, C.STAKE), now, cid, track))
+    con.commit()
+
+
 def run(log_picks=True, day_end=None):
     appr, exps = load_approved(), load_experiments()
     if not appr and not exps:
@@ -509,14 +524,7 @@ def run(log_picks=True, day_end=None):
         write_board(con, xboards[x["id"]], now, "board_x", x["id"])
         new += log_rule_picks(con, x["id"], {x["mtype"]: x["key"]}, ev, tok, now, stale, log_picks,
                               DECIDE_SEC if combo else None)
-    for cid, track, side, price, fee in con.execute("""SELECT condition_id, track, side, entry_price, fee_rate
-            FROM paper_picks WHERE status='open'""").fetchall():
-        r = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (cid,)).fetchone()
-        if r and r[0] is not None:
-            payout = r[0] if side == 0 else r[1]
-            con.execute("""UPDATE paper_picks SET status='settled', payout=?, pnl=?, settled_at=? WHERE condition_id=?
-                AND track=?""", (payout, bet_pnl(price, payout, fee, C.STAKE), now, cid, track))
-    con.commit()
+    settle(con, now)
     if log_picks:
         save_picks(con)
     page = dashboard.build(con, appr, now, stale, exps)

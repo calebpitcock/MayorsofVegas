@@ -135,16 +135,16 @@ def chip(p):
             "P": f"<span class='chip c-dim'>↔ PUSH {fmt_money(p['pnl'])}</span>"}[result_of(p)]
 
 
-def moved_note(p):
+def moved_note(p, tail="The pick still stands (the backtest kept picks like this)."):
     """Shown when top bettors moved after the pick. Informational: the pick stays (that is how it was backtested)."""
     an, on = p.get("agree_now"), p.get("oppose_now")
     if an is None or on is None or (on <= p["oppose"] and an >= p["agree"]):
         return ""
     return (f"<div class='moved'>⚠ Since the pick: now <b>{an}</b> top bettors on {esc(p['label'])}, "
-            f"<b>{on}</b> on {esc(p['other_label'])}. The pick still stands (the backtest kept picks like this).</div>")
+            f"<b>{on}</b> on {esc(p['other_label'])}. {tail}</div>")
 
 
-def pick_card(p, tz, N):
+def pick_card(p, tz, N, moved_tail=None):
     lg = p["league"]
     when = datetime.fromtimestamp(p["game_start"], tz).strftime("%-I:%M %p ET")
     head = (f"<div class='card-top'><span><span class='tag t-{p['mtype']}'>{TYPE_NAME[p['mtype']]}</span> "
@@ -171,7 +171,8 @@ def pick_card(p, tz, N):
     if p["status"] == "open" and p["game_start"] > time.time():
         body += f"<div class='muted'>Starts <span class='cd' data-t='{int(p['game_start'])}'></span></div>"
     cls = {"W": "won", "L": "lost"}.get(result_of(p), "")
-    return f"<div class='card pick {cls}'>{head}{body}{moved_note(p)}{sharps}</div>"
+    mv = moved_note(p, moved_tail) if moved_tail else moved_note(p)
+    return f"<div class='card pick {cls}'>{head}{body}{mv}{sharps}</div>"
 
 
 def pips(n, k):
