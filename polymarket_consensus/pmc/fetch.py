@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 from . import api
-from .config import GAMMA, DATA_API, LEAGUES, MARKET_TYPES, MIN_LINE_VOLUME, PAGE_LIMIT, FETCH_WORKERS
+from .config import GAMMA, DATA_API, LEAGUES, ALL_LEAGUES, MARKET_TYPES, MIN_LINE_VOLUME, PAGE_LIMIT, FETCH_WORKERS
 from .db import connect
 from .timeutil import parse_ts, add_months, month_start
 
@@ -61,7 +61,7 @@ def keep_market(m, closed, min_volume=True):
 def scan_events(con, league, start_iso, end_iso, closed="true", min_volume=True):
     """Page through /events/keyset for every series of one league in [start, end)."""
     n_ev = n_mk = 0
-    for sid in LEAGUES[league]["series_ids"]:
+    for sid in ALL_LEAGUES[league]["series_ids"]:
         a, b = _scan_series(con, league, sid, start_iso, end_iso, closed, min_volume)
         n_ev += a
         n_mk += b

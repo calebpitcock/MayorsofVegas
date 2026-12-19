@@ -254,14 +254,15 @@ def best_ask(token_id):
     return min(asks) if asks else None
 
 
-def refresh(con, now, types, day_end=None):
+def refresh(con, now, types, day_end=None, leagues=None):
     """Scan today's games (plus recently finished ones, to settle picks) and pull today's trades.
-    day_end: preview another day (games starting before this time); default: end of today, Eastern."""
+    day_end: preview another day (games starting before this time); default: end of today, Eastern.
+    leagues: which leagues to scan (default C.LEAGUES; the leaderboard tracker passes C.ALL_LEAGUES)."""
     day_end = day_end or end_of_today(now)
     open_starts = [r[0] for r in con.execute("SELECT game_start FROM paper_picks WHERE status='open'")]
     lo_closed = min([now - 3 * 86400] + [s - 86400 for s in open_starts])
     hi = iso(day_end + 86400)
-    for lg in C.LEAGUES:
+    for lg in (leagues or C.LEAGUES):
         scan_events(con, lg, iso(lo_closed), hi, closed="true", min_volume=False)
         scan_events(con, lg, iso(now - 86400), hi, closed="false")
     q = f"""SELECT condition_id, token0, token1, market_type, volume FROM markets WHERE closed=0
@@ -283,6 +284,8 @@ def labels(mt, question, outcomes, raw):
     Spread sign comes from the question ("Spread: Knicks (-4.5)", always about the first outcome): Gamma's `line`
     field has the wrong sign on some older markets."""
     names = json.loads(outcomes or '["side 0","side 1"]')
+    if mt == "moneyline" and [str(n).lower() for n in names] == ["yes", "no"]:
+        return yes_no_labels(question, raw)
     try:
         line = float(json.loads(raw or "{}").get("line"))
     except (TypeError, ValueError):
@@ -297,6 +300,31 @@ def labels(mt, question, outcomes, raw):
     if mt == "totals" and line is not None:
         return [f"{names[0]} {line:g}", f"{names[1]} {line:g}"], q.split(":")[0].replace(" vs. ", " vs ")
     return [names[0], names[1]], q.replace(" vs. ", " vs ")
+
+
+def yes_no_labels(question, raw):
+    """Soccer-style game winner: one Yes/No market per result ("Will Liverpool FC win on 2026-12-19?", "Will A vs. B
+    end in a draw?"). Sides become "Liverpool FC to win" / "Liverpool FC not to win", "Draw" / "No draw"."""
+    q = question or ""
+    m = re.match(r"Will (.+ vs\.? .+) end in a draw\?", q)
+    if m:
+        return ["Draw", "No draw"], m.group(1).replace(" vs. ", " vs ")
+    try:
+        who = json.loads(raw or "{}").get("groupItemTitle")
+    except ValueError:
+        who = None
+    m = re.match(r"Will (.+?) win\b", q)
+    who = who or (m.group(1) if m else q)
+    return [f"{who} to win", f"{who} not to win"], q
+
+
+def event_game(con, event_id):
+    """'A vs B' for an event, from a sibling market's question (draw or over/under), or None."""
+    for (q,) in con.execute("SELECT question FROM markets WHERE event_id=? AND question LIKE '% vs. %'", (event_id,)):
+        m = re.match(r"(?:Will )?(.+? vs\. .+?)(?: end in a draw\?|:.*)?$", q or "")
+        if m:
+            return m.group(1).replace(" vs. ", " vs ")
+    return None
 
 
 def evaluate(con, cid, key, now, snap, mt, pool_key=None):
@@ -328,6 +356,8 @@ def evaluate(con, cid, key, now, snap, mt, pool_key=None):
     quals = series[-1][1] if series else []
     w_sec = None if w is None else w * 3600
     labs, game = labels(mt, row[2], row[3], row[7])
+    if " vs " not in game:
+        game = event_game(con, row[6]) or game
     return dict(cid=cid, mt=mt, league=lg, start=start, event=row[6], fees=(row[4], row[5]), labels=labs, game=game,
                 names=[str(n).strip().lower() for n in json.loads(row[3] or '["side 0","side 1"]')],
                 quals=quals, counts=counts_at(quals, start, w_sec),

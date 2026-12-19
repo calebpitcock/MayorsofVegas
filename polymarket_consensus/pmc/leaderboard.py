@@ -3,11 +3,13 @@
   python -m pmc.leaderboard run       # hourly: read the leaderboard, flag picks, settle, rebuild the page
   python -m pmc.leaderboard today     # same view, printed, nothing logged
   python -m pmc.leaderboard dashboard # rebuild the page from saved picks (no API calls)
+  python -m pmc.leaderboard backfill 2026-12-17 [more dates]   # replay past days (marked, not in the record)
 
 The rule: a pick when 7+ of the top 50 are on one side of a game and at most 2 are on the other.
 A bettor counts only with a position of at least half their usual bet (median USD bought per market in their
 last 1,000 fills) and at least $100, so small hedges and leftovers aren't votes. Game winner, spread and over/under; NBA, college
-basketball, NFL, college football; games starting today (Eastern). One pick per game per bet type; a pick locks
+basketball, NFL, college football plus the major leagues in C.EXTRA_LEAGUES (NHL, MLB, WNBA, MLS, top soccer, tennis, UFC);
+games starting today (Eastern). One pick per game per bet type; a pick locks
 when it fires. $100 paper bet at the live best ask.
 
 Kept apart from the main tracker: its own picks file (tracker_state/leaderboard_picks.csv), its own scratch
@@ -26,6 +28,8 @@ from . import api
 from . import config as C
 from . import dashboard as D
 from . import tracker as T
+from .backfill import last_price, pull_day
+from .core import bet_pnl
 from .db import connect
 from .report import line_chart
 from .timeutil import add_months, iso, month_start
@@ -41,6 +45,8 @@ KEY = [None, "leaderboard", "all", N, Y, None, K, M, DELAY_MIN, None]   # same l
 PICKS = T.STATE / "leaderboard_picks.csv"
 LIVE_DB = C.DATA_DIR / "lb_live.sqlite"
 PAGE_OUT = "leaderboard.html"
+LEAGUES = C.ALL_LEAGUES          # the main tracker keeps C.LEAGUES
+REPLAY_SRC = "replay_last_trade"  # picks added by `backfill`: shown apart, never counted in the record
 
 
 # ------------------------------------------------------------------ the list
@@ -103,7 +109,7 @@ def run(log_picks=True, day_end=None):
     now = int(time.time())
     board = build_list()
     snap = snapshot_for(board, now)
-    games = T.refresh(con, now, list(C.MARKET_TYPES), day_end)
+    games = T.refresh(con, now, list(C.MARKET_TYPES), day_end, leagues=LEAGUES)
     tok = {cid: (t0, t1) for cid, t0, t1, _ in games}
     con.execute("DROP TABLE IF EXISTS board_x")
     con.execute(D.XBOARD_SQL)
@@ -154,6 +160,8 @@ def watch_rows(xb, picked):
 def build_page(con, now, board=None):
     tz = ZoneInfo(C.TRACK_TZ)
     picks, xb = load_page_data(con, now)
+    replayed = [p for p in picks if p["price_source"] == REPLAY_SRC]
+    picks = [p for p in picks if p["price_source"] != REPLAY_SRC]
     settled = [p for p in picks if p["status"] == "settled"]
     logged = [p for p in picks if p["status"] in ("open", "settled")]
     today = datetime.fromtimestamp(now, tz).date()
@@ -189,7 +197,7 @@ next update ~{datetime.fromtimestamp(nxt, tz):%-I:%M %p}
                  f"{K}+ of the top {N} sports bettors are on the same side and no more than {M} are on the other. Most "
                  f"show up in the hours before tip-off.</div></div>")
     A.append("</section>")
-    picked = {(p["event_id"], p["mtype"]) for p in picks if p["status"] in ("open", "settled")}
+    picked = {(p["event_id"], p["mtype"]) for p in picks + replayed if p["status"] in ("open", "settled")}
     watch = watch_rows(xb, picked)
     A.append(f"<section><h2>👀 Watching <span class='muted'>(not picks yet: needs {K} on one side, at most {M} "
              f"against)</span></h2>")
@@ -243,6 +251,21 @@ next update ~{datetime.fromtimestamp(nxt, tz):%-I:%M %p}
                      f"{D.esc(p['game'])}</span></td><td>{p['agree']}–{p['oppose']}</td>"
                      f"<td>{p['entry_price'] * 100:.0f}¢</td><td>{D.chip(p)}</td></tr>")
         A.append("</table></section>")
+    if replayed:
+        rp = sum(p["pnl"] or 0 for p in replayed)
+        A.append(f"<section><h2>Replayed past days <span class='muted'>(not in the record above)</span></h2>"
+                 f"<p class='muted'>Picks the hourly check didn't log, found afterwards from trade history using "
+                 f"<b>today's</b> top {N}. Today's list already favors people who won those games, so these look "
+                 f"better than live picks would have. Price = last trade at the hourly check after the signal. "
+                 f"{D.record_of(replayed)} · {D.fmt_money(rp)}</p><table><tr><th>Day</th><th>Bet</th><th>Votes</th>"
+                 f"<th>Price</th><th>Result</th></tr>")
+        for p in sorted(replayed, key=lambda p: p["game_start"], reverse=True)[:30]:
+            A.append(f"<tr><td>{datetime.fromtimestamp(p['game_start'], tz):%b %-d}</td>"
+                     f"<td><span class='tag t-{p['mtype']}'>{D.TYPE_NAME[p['mtype']]}</span> "
+                     f"{D.LEAGUE_ICON.get(p['league'], '')} {D.esc(p['label'])} <span class='muted'>· "
+                     f"{D.esc(p['game'])}</span></td><td>{p['agree']}–{p['oppose']}</td>"
+                     f"<td>{p['entry_price'] * 100:.0f}¢</td><td>{D.chip(p)}</td></tr>")
+        A.append("</table></section>")
     if board:
         A.append(f"<section><details><summary>The top {N} right now (Sports leaderboard, last 30 days, by profit)"
                  f"</summary><table><tr><th>#</th><th>Bettor</th><th>30-day profit</th><th>Usual bet</th></tr>")
@@ -257,7 +280,9 @@ next update ~{datetime.fromtimestamp(nxt, tz):%-I:%M %p}
              f"<li>Pick a side when <b>{K}+</b> of them are on it and <b>no more than {M}</b> are on the other side. "
              f"A bettor counts only with at least half their usual bet (and at least $100) on the game, so small hedges "
              f"don't count.</li>"
-             f"<li>Game winners, spreads and over/unders for the NBA, college hoops, the NFL and college football; "
+             f"<li>Game winners, spreads and over/unders for the NBA, college hoops, the NFL, college football, the NHL, "
+             f"MLB, WNBA, MLS, top European soccer (Premier League, La Liga, Bundesliga, Serie A, Ligue 1, Champions "
+             f"League), ATP/WTA tennis and UFC; "
              f"games starting today only. One pick per game per bet type; it locks when it fires. $100 paper bet at "
              f"the price you could buy at that moment.</li>"
              f"<li>No backtest: an old game can't be tested against today's leaderboard, because the list already "
@@ -311,12 +336,83 @@ def cmd_dashboard(a):
     print(build_page(con, int(time.time())))
 
 
+def check_time(fire_t, start, tz):
+    """When the hourly run would have taken a signal: the first run (D.next_run: :10, 10 AM-11 PM Eastern) after the
+    1-minute wait, and not before the game's own day (the run only looks at games starting today)."""
+    first = int(datetime.fromtimestamp(start, tz).replace(hour=10, minute=10, second=0, microsecond=0).timestamp())
+    return D.next_run(max(fire_t + DELAY_MIN * 60, first) - 1, tz)
+
+
+def replay_day(con, markets, snap, day1, tz):
+    """Yield (ev, t_entry, price) for the first buyable line per (game, bet type) that fired before tip-off."""
+    for mt, track in TRACKS.items():
+        evs = [e for e in (T.evaluate(con, c, KEY, day1, snap, mt, pool_key=track) for c, m in markets if m == mt)
+               if e and e["fire"]]
+        games = {}
+        for e in evs:
+            games.setdefault(e["event"], []).append(e)
+        for cands in games.values():
+            for e in sorted(cands, key=lambda e: e["fire"][0]):
+                tau = check_time(e["fire"][0], e["start"], tz)
+                if tau >= e["start"]:
+                    break                     # the hourly run would have seen it only after tip-off
+                p = last_price(con, e["cid"], e["fire"][1], tau)
+                if p is not None:
+                    yield track, e, tau, p
+                    break
+
+
+def cmd_backfill(a):
+    """Replay past Eastern dates with today's top N; add settled picks the live run didn't log (marked REPLAY_SRC)."""
+    tz = ZoneInfo(C.TRACK_TZ)
+    now = int(time.time())
+    con = connect(a.db or str(C.DATA_DIR / "lb_backfill.sqlite"))
+    board = build_list()
+    snap = snapshot_for(board, now)
+    pc = connect(":memory:")
+    T.load_picks(pc, PICKS)
+    have = {(r[0], r[1]) for r in pc.execute("SELECT track, condition_id FROM paper_picks")}
+    locked = {(r[0], r[1], r[2]) for r in pc.execute(
+        "SELECT track, event_id, mtype FROM paper_picks WHERE status IN ('open', 'settled')")}
+    added = []
+    for date in a.dates:
+        day0 = int(datetime.fromisoformat(date).replace(tzinfo=tz).timestamp())
+        day1 = min(day0 + 86400, now)
+        markets = pull_day(con, day0, day1, LEAGUES)
+        print(f"{date}: {len(markets)} markets")
+        for track, ev, t, price in replay_day(con, markets, snap, day1, tz):
+            if (track, ev["cid"]) in have or (track, ev["event"], ev["mt"]) in locked:
+                continue
+            pay = con.execute("SELECT payout0, payout1 FROM markets WHERE condition_id=?", (ev["cid"],)).fetchone()
+            pay = pay[ev["fire"][1]] if pay else None
+            if pay is None:
+                print(f"  not settled yet, skipped: {ev['labels'][ev['fire'][1]]} ({ev['game']})")
+                continue
+            rec = T.pick_record(ev, t, price, REPLAY_SRC, "settled", None)
+            rec.update(track=track, why="replay", payout=pay, pnl=bet_pnl(price, pay, rec["fee_rate"], C.STAKE),
+                       settled_at=now)
+            pc.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})",
+                       list(rec.values()))
+            locked.add((track, ev["event"], ev["mt"]))
+            added.append(rec)
+            res = "WON" if pay >= 0.99 else "LOST" if pay <= 0.01 else "PUSH"
+            print(f"  {datetime.fromtimestamp(ev['start'], tz):%a %-I:%M %p} {ev['league'].upper():4} "
+                  f"{T.TYPE_NAME[ev['mt']]:11} {rec['label'][:30]:30} ({ev['game'][:36]}) "
+                  f"{rec['agree']}-{rec['oppose']} @ {100 * price:.0f}c -> {res} {rec['pnl']:+.0f}")
+    pc.commit()
+    T.save_picks(pc, PICKS)
+    print(f"{len(added)} replayed picks added to {PICKS}")
+    print("page:", build_page(pc, now, board))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "today", "dashboard"])
+    ap.add_argument("cmd", choices=["run", "today", "dashboard", "backfill"])
+    ap.add_argument("dates", nargs="*", help="backfill: Eastern dates YYYY-MM-DD")
     ap.add_argument("--date", default=None, help="today: preview games up to the end of this Eastern date (YYYY-MM-DD)")
+    ap.add_argument("--db", default=None, help="backfill: scratch database (default data/lb_backfill.sqlite)")
     a = ap.parse_args(argv)
-    {"run": cmd_run, "today": cmd_today, "dashboard": cmd_dashboard}[a.cmd](a)
+    {"run": cmd_run, "today": cmd_today, "dashboard": cmd_dashboard, "backfill": cmd_backfill}[a.cmd](a)
 
 
 if __name__ == "__main__":

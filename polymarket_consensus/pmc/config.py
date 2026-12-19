@@ -24,6 +24,25 @@ LEAGUES = {
     "nfl": {"series_ids": [12185, 10187], "sport": "football"},     # current, nfl-2025
     "cfb": {"series_ids": [12756, 10210], "sport": "football"},     # current, cfb-2025
 }
+# Extra leagues for the leaderboard tracker only (pmc/leaderboard.py); the main tracker, backtest and expert lists
+# keep LEAGUES above, whose rules were tested on those four. Series ids from GET /sports, 2026-12-19.
+# Soccer game winners are three Yes/No markets per game (each team to win, draw); see tracker.labels.
+EXTRA_LEAGUES = {
+    "nhl": {"series_ids": [10346], "sport": "hockey"},
+    "mlb": {"series_ids": [3], "sport": "baseball"},
+    "wnba": {"series_ids": [10105], "sport": "basketball"},
+    "mls": {"series_ids": [10189], "sport": "soccer"},
+    "epl": {"series_ids": [10188], "sport": "soccer"},             # Premier League
+    "lal": {"series_ids": [10193], "sport": "soccer"},             # La Liga
+    "bun": {"series_ids": [10194], "sport": "soccer"},             # Bundesliga
+    "sea": {"series_ids": [10203], "sport": "soccer"},             # Serie A
+    "fl1": {"series_ids": [10195], "sport": "soccer"},             # Ligue 1
+    "ucl": {"series_ids": [10204], "sport": "soccer"},             # Champions League
+    "atp": {"series_ids": [10365], "sport": "tennis"},
+    "wta": {"series_ids": [10366], "sport": "tennis"},
+    "ufc": {"series_ids": [38], "sport": "mma"},
+}
+ALL_LEAGUES = {**LEAGUES, **EXTRA_LEAGUES}
 MARKET_TYPES = ("moneyline", "spreads", "totals")   # game winner, point spread, over/under
 # Spreads/totals come as ~30 lines per game; most are empty. DOWNLOAD filter only: closed lines with at least
 # this much FINAL volume were downloaded. Final volume includes in-game trading, so it must never decide which

@@ -60,3 +60,40 @@ def test_page_builds_with_picks(tmp_path, monkeypatch):
     html = out.read_text()
     assert "Top 50 Leaderboard" in html and "TAKE <b>Raptors</b>" in html
     assert "picks lock when they fire" in html and "1–1" in html
+
+
+def test_soccer_yes_no_labels():
+    raw = '{"groupItemTitle": "Liverpool FC"}'
+    labs, game = T.labels("moneyline", "Will Liverpool FC win on 2026-12-19?", '["Yes", "No"]', raw)
+    assert labs == ["Liverpool FC to win", "Liverpool FC not to win"]
+    labs, game = T.labels("moneyline", "Will Liverpool FC vs. Tottenham Hotspur FC end in a draw?", '["Yes", "No"]',
+                          '{"groupItemTitle": "Draw (Liverpool FC vs. Tottenham Hotspur FC)"}')
+    assert labs == ["Draw", "No draw"] and game == "Liverpool FC vs Tottenham Hotspur FC"
+    assert T.labels("moneyline", "Bruins vs. Devils", '["Bruins", "Devils"]', "{}") == (["Bruins", "Devils"],
+                                                                                         "Bruins vs Devils")
+
+
+def test_event_game_from_sibling(tmp_path):
+    con = connect(tmp_path / "g.sqlite")
+    con.execute("INSERT INTO markets (condition_id, event_id, question) VALUES ('t', 'e1', "
+                "'Liverpool FC vs. Tottenham Hotspur FC: O/U 2.5')")
+    assert T.event_game(con, "e1") == "Liverpool FC vs Tottenham Hotspur FC"
+    assert T.event_game(con, "nope") is None
+
+
+def test_replayed_picks_kept_out_of_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(L.C, "REPORT_DIR", tmp_path)
+    con = connect(tmp_path / "d.sqlite")
+    T.ensure_picks_table(con)
+    now = int(time.time())
+    for cid, src, pay, pnl in [("c1", "clob_best_ask", 0.0, -100.0), ("c2", L.REPLAY_SRC, 1.0, 90.0),
+                               ("c3", L.REPLAY_SRC, 1.0, 90.0)]:
+        rec = dict(condition_id=cid, mtype="moneyline", event_id="e" + cid, league="epl", game="A vs B",
+                   label="A to win", other_label="A not to win", side=0, game_start=now - 86400, t_detected=now,
+                   entry_price=0.5, fee_rate=0.05, agree=7, oppose=0, status="settled", payout=pay, pnl=pnl,
+                   track=L.TRACKS["moneyline"], price_source=src)
+        con.execute(f"INSERT INTO paper_picks ({','.join(rec)}) VALUES ({','.join('?' * len(rec))})",
+                    list(rec.values()))
+    html = L.build_page(con, now).read_text()
+    assert "0–1" in html                                   # record: the live loss only
+    assert "Replayed past days" in html and "2–0" in html  # replays shown apart

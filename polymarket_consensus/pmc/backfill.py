@@ -22,8 +22,8 @@ from .timeutil import iso
 SRC = "backfill_last_trade"
 
 
-def pull_day(con, day0, day1):
-    for lg in C.LEAGUES:
+def pull_day(con, day0, day1, leagues=None):
+    for lg in (leagues or C.LEAGUES):
         scan_events(con, lg, iso(day0 - 86400), iso(day1 + 86400), closed="true", min_volume=False)
         scan_events(con, lg, iso(day0 - 86400), iso(day1 + 86400), closed="false")
     rows = con.execute("""SELECT condition_id, token0, token1, market_type, volume FROM markets

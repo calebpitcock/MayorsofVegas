@@ -337,3 +337,19 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   against it would be hindsight. Historical leaderboards aren't available from the API. Paper tracking is the test.
 - First live run 2026-12-16 6:27 PM ET: Raptors to win vs Spurs at 48¢ (7 for, 2 against); Under 213.5 Suns–Pistons
   at 49¢ (7 for, 1 against).
+
+## 2026-12-19 — Leaderboard tracker: major leagues added; past days replayed (user request)
+
+- **Leagues**: the leaderboard tracker now scans `C.ALL_LEAGUES` = the original four + `C.EXTRA_LEAGUES` (NHL, MLB,
+  WNBA, MLS, Premier League, La Liga, Bundesliga, Serie A, Ligue 1, Champions League, ATP, WTA, UFC). User chose
+  "major leagues" over all ~497 Polymarket leagues to keep hourly runs fast (~30 s). The main tracker, backtest and
+  expert lists still use `C.LEAGUES` only: their rules were tested on those four.
+- **Soccer game winners** are three Yes/No markets per game. Sides read "Liverpool FC to win" / "… not to win",
+  "Draw" / "No draw"; game name comes from a sibling market (`tracker.yes_no_labels`, `event_game`).
+- **Known gap**: hourly runs start 10 AM ET, so European games kicking off before ~10 AM ET can't be picked live.
+- **Replay** (`python -m pmc.leaderboard backfill <dates>`): Dec 17–19 had no live picks logged. Replayed with
+  today's top 50; entry = last trade at the first hourly run (:10, 10 AM–11 PM ET) after the signal, on the game's
+  day, before tip-off. Marked `price_source=replay_last_trade` and shown in their own section, **not counted in the
+  record** (user choice): today's 30-day list already favors people who won those games (hindsight).
+  Result: 8 picks, 4–4, −$129. Three Dec 19 games still in play were left out; re-run the replay for 2026-12-19
+  after they settle to add them.

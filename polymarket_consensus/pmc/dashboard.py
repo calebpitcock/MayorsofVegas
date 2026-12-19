@@ -16,8 +16,13 @@ from .report import line_chart
 LEVELS = [(0, "Tryouts", "🧢"), (10, "Rookie", "🌱"), (25, "Starter", "🏀"), (50, "All-Star", "⭐"),
           (100, "MVP", "🏆"), (200, "Hall of Fame", "👑")]
 PROOF_PICKS = 200        # per bet type: roughly how many picks before a ~+17% edge stands out from luck (≈2 SE)
-LEAGUE_ICON = {"nba": "🏀", "cbb": "🏀", "nfl": "🏈", "cfb": "🏈"}
-LEAGUE_NAME = {"nba": "NBA", "cbb": "College hoops", "nfl": "NFL", "cfb": "College football"}
+LEAGUE_ICON = {"nba": "🏀", "cbb": "🏀", "nfl": "🏈", "cfb": "🏈", "nhl": "🏒", "mlb": "⚾", "wnba": "🏀",
+               "mls": "⚽", "epl": "⚽", "lal": "⚽", "bun": "⚽", "sea": "⚽", "fl1": "⚽", "ucl": "⚽", "atp": "🎾",
+               "wta": "🎾", "ufc": "🥊"}
+LEAGUE_NAME = {"nba": "NBA", "cbb": "College hoops", "nfl": "NFL", "cfb": "College football", "nhl": "NHL",
+               "mlb": "MLB", "wnba": "WNBA", "mls": "MLS", "epl": "Premier League", "lal": "La Liga",
+               "bun": "Bundesliga", "sea": "Serie A", "fl1": "Ligue 1", "ucl": "Champions League", "atp": "ATP",
+               "wta": "WTA", "ufc": "UFC"}
 TYPE_NAME = {"moneyline": "Game winner", "spreads": "Spread", "totals": "Over/Under"}
 TYPE_ORDER = ("moneyline", "spreads", "totals")
 
