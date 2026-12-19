@@ -97,3 +97,14 @@ def test_replayed_picks_kept_out_of_record(tmp_path, monkeypatch):
     html = L.build_page(con, now).read_text()
     assert "0–1" in html                                   # record: the live loss only
     assert "Replayed past days" in html and "2–0" in html  # replays shown apart
+
+
+def test_check_time_uses_schedule_of_the_day():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/New_York")
+    ts = lambda *a: int(datetime(*a, tzinfo=tz).timestamp())
+    # Dec 19 (10 AM schedule): a 7:30 AM kickoff can't be caught
+    assert L.check_time(ts(2026, 12, 19, 2, 0), ts(2026, 12, 19, 7, 30), tz) >= ts(2026, 12, 19, 7, 30)
+    # Dec 20 on (6 AM schedule): caught at 6:10
+    assert L.check_time(ts(2026, 12, 20, 2, 0), ts(2026, 12, 20, 7, 30), tz) == ts(2026, 12, 20, 6, 10)

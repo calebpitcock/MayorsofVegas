@@ -46,6 +46,8 @@ PICKS = T.STATE / "leaderboard_picks.csv"
 LIVE_DB = C.DATA_DIR / "lb_live.sqlite"
 PAGE_OUT = "leaderboard.html"
 LEAGUES = C.ALL_LEAGUES          # the main tracker keeps C.LEAGUES
+FIRST_HOUR = 6                  # hourly job runs 6 AM-11 PM Eastern (10 AM until 2026-12-19), for early soccer
+FIRST_HOUR_SINCE = datetime(2026, 12, 20, tzinfo=ZoneInfo(C.TRACK_TZ)).timestamp()
 REPLAY_SRC = "replay_last_trade"  # picks added by `backfill`: shown apart, never counted in the record
 
 
@@ -172,7 +174,7 @@ def build_page(con, now, board=None):
     roi = pnl / (len(settled) * C.STAKE) if settled else None
     cur, best = D.streaks(res)
     lv, _ = D.level_for(len(settled))
-    nxt = D.next_run(now, tz)
+    nxt = D.next_run(now, tz, FIRST_HOUR)
     A = [f"""<header><div><h1>🏆 Top {N} Leaderboard</h1>
 <div class='muted'>{today:%A, %B %-d} · paper money only, no real bets</div>
 <div class='muted'>Updated {datetime.fromtimestamp(now, tz):%-I:%M %p} ET (<span class='ago' data-t='{now}'></span>) ·
@@ -337,10 +339,12 @@ def cmd_dashboard(a):
 
 
 def check_time(fire_t, start, tz):
-    """When the hourly run would have taken a signal: the first run (D.next_run: :10, 10 AM-11 PM Eastern) after the
-    1-minute wait, and not before the game's own day (the run only looks at games starting today)."""
-    first = int(datetime.fromtimestamp(start, tz).replace(hour=10, minute=10, second=0, microsecond=0).timestamp())
-    return D.next_run(max(fire_t + DELAY_MIN * 60, first) - 1, tz)
+    """When the hourly run would have taken a signal: the first run (D.next_run: ~:10, FIRST_HOUR-11 PM Eastern; 10 AM
+    before FIRST_HOUR_SINCE) after the 1-minute wait, and not before the game's own day (the run only looks at games
+    starting today)."""
+    h = FIRST_HOUR if start >= FIRST_HOUR_SINCE else 10
+    first = int(datetime.fromtimestamp(start, tz).replace(hour=h, minute=10, second=0, microsecond=0).timestamp())
+    return D.next_run(max(fire_t + DELAY_MIN * 60, first) - 1, tz, h)
 
 
 def replay_day(con, markets, snap, day1, tz):

@@ -346,7 +346,7 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   expert lists still use `C.LEAGUES` only: their rules were tested on those four.
 - **Soccer game winners** are three Yes/No markets per game. Sides read "Liverpool FC to win" / "… not to win",
   "Draw" / "No draw"; game name comes from a sibling market (`tracker.yes_no_labels`, `event_game`).
-- **Known gap**: hourly runs start 10 AM ET, so European games kicking off before ~10 AM ET can't be picked live.
+- **Hourly schedule**: from Dec 20 the job runs 6:09 AM–11:09 PM ET (was 10:09 AM) so early European kickoffs (7:30 AM ET) can be picked (user request). Replays of earlier days keep the 10 AM start.
 - **Replay** (`python -m pmc.leaderboard backfill <dates>`): Dec 17–19 had no live picks logged. Replayed with
   today's top 50; entry = last trade at the first hourly run (:10, 10 AM–11 PM ET) after the signal, on the game's
   day, before tip-off. Marked `price_source=replay_last_trade` and shown in their own section, **not counted in the

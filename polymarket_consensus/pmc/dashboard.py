@@ -195,12 +195,12 @@ def record_of(ps):
     return f"{W}–{L}" + (f"–{P}" if P else "")
 
 
-def next_run(now, tz):
-    """When the hourly update next publishes: :07 past each hour, 10 AM-11 PM Eastern (a few minutes to run)."""
+def next_run(now, tz, first_hour=10):
+    """When the hourly update next publishes: ~:10 past each hour, first_hour (default 10 AM)-11 PM Eastern."""
     d = datetime.fromtimestamp(now, tz)
     for h in range(0, 48):
         t = (d.replace(minute=10, second=0, microsecond=0) + __import__("datetime").timedelta(hours=h))
-        if 10 <= t.hour <= 23 and t.timestamp() > now:
+        if first_hour <= t.hour <= 23 and t.timestamp() > now:
             return int(t.timestamp())
     return now
 
