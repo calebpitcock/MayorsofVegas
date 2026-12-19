@@ -351,5 +351,5 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   today's top 50; entry = last trade at the first hourly run (:10, 10 AM–11 PM ET) after the signal, on the game's
   day, before tip-off. Marked `price_source=replay_last_trade` and shown in their own section, **not counted in the
   record** (user choice): today's 30-day list already favors people who won those games (hindsight).
-  Result: 8 picks, 4–4, −$129. Three Dec 19 games still in play were left out; re-run the replay for 2026-12-19
+  Result: 8 picks, 4–4, −$29. Three Dec 19 games still in play were left out; re-run the replay for 2026-12-19
   after they settle to add them.
