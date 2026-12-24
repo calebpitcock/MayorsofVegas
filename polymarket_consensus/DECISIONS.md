@@ -353,3 +353,18 @@ Past games Dec 2025 – Dec 2026, top 200 of each list (last 3 months), ≤ 1 ag
   record** (user choice): today's 30-day list already favors people who won those games (hindsight).
   Result: 8 picks, 4–4, −$29. Three Dec 19 games still in play were left out; re-run the replay for 2026-12-19
   after they settle to add them.
+
+## 2026-12-24 — Sharps tracker with separate records per bet type (user request)
+
+- **Why:** the top-50 leaderboard rule rarely fires (3 live picks since Dec 16), and 30-day profit is a weak sign of
+  skill. The user asked for the sharps rule as the main page, with spreads and over/unders too, each tracked separately.
+- **Rule unchanged** from the Dec 15 sharps tracks (experiments.json): top 200 by CLV per bet type, 7+ agree, at most 1
+  against, 15-min wait, no price band. New code is `pmc/sharps.py`; records are never added up across bet types.
+- **Records start at 0-0 on Dec 24.** Replay of Dec 15-23 with the list fixed on Dec 1-14 (so no hindsight in the list):
+  11 picks at hourly checks. Game winner 4-1 (+$663, of which one 17c underdog is +$465), spread 2-0 (+$247),
+  over/under 2-2 (-$60). Shown apart, not counted. Too few to mean anything.
+- **Extra checks:** in that week 14 signals fired; hourly checks catch 11 and 10-min checks 13 (the 2 extra both lost).
+  `watch` adds 10-min checks before games.
+- **Check log** (`sharps_checks.csv`): every check and its vote counts, so a missed pick can be explained.
+- **Known gap:** the "My Rule" job has saved no picks since Dec 15 although its sharps tracks should have fired. Cause
+  not established.

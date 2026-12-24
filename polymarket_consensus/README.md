@@ -95,6 +95,18 @@ A pick when 7+ of the top 50 (30-day profit) are on one side and at most 2 on th
 (`tracker_state/leaderboard_picks.csv`) and page; runs hourly from its own scheduled task. Details in DECISIONS.md
 (2026-12-16).
 
+## Sharps tracker (separate page)
+
+```bash
+python -m pmc.sharps run      # one check: flag picks, settle, save, rebuild reports/sharps.html
+python -m pmc.sharps watch    # extra checks every 10 min while a game starts within 75 min (ends within 45 min)
+python -m pmc.sharps replay 2026-12-15   # add past days, marked and not counted in the record
+```
+
+Game winners, spreads and over/unders are tracked separately: own list of 200 sharps, own picks, own record. 7+ agree,
+at most 1 against. Commit `tracker_state/sharps_picks.csv` and `tracker_state/sharps_checks.csv` (a log of every check
+and its vote counts) after each run. The lists come from `tracker snapshot` and need refreshing every month.
+
 ## How the backtest avoids fooling itself
 
 * **Experts from the past only**: each month's expert list uses only games that had finished before that
